@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowLeftRight,
+  CalendarRange,
   CheckCircle2,
   ChevronDown,
   Edit3,
@@ -79,6 +80,8 @@ interface StudyStageViewProps {
   onSyncSession: (next: PersistedStudySession | null) => void;
   onMobileDockActiveChange?: (active: boolean) => void;
   onBackToHub: () => void;
+  onReturnToTimeline?: () => void;
+  onInspectCardInTimeline?: (card: Flashcard) => void;
 }
 
 interface UndoEntry {
@@ -300,6 +303,8 @@ export function StudyStageView({
   onSyncSession,
   onMobileDockActiveChange,
   onBackToHub,
+  onReturnToTimeline,
+  onInspectCardInTimeline,
 }: StudyStageViewProps) {
   const [config, setConfig] = useState<StudySessionConfig>(initialSession.config);
   const [queueIds, setQueueIds] = useState<string[]>(initialSession.queueIds);
@@ -842,14 +847,26 @@ export function StudyStageView({
     >
       {/* TIER 1: Compact Top Bar with Clickable Progress Jump & Clear Undo */}
       <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onBackToHub}
-          className="inline-flex items-center gap-1.5 min-h-[42px] px-2.5 -ml-1 text-xs sm:text-sm font-medium text-[#57534E] hover:text-[#1C1917] rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-          戻る
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={onBackToHub}
+            className="inline-flex items-center gap-1 min-h-[42px] px-2 -ml-1 text-xs sm:text-sm font-medium text-[#57534E] hover:text-[#1C1917] rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            一覧
+          </button>
+          {onReturnToTimeline && (
+            <button
+              type="button"
+              onClick={onReturnToTimeline}
+              data-testid="study-back-to-timeline"
+              className="inline-flex items-center min-h-[36px] px-2 text-xs font-medium text-[#9A3412] hover:bg-[#FFF5F2] border border-[#9A3412]/30 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              年表へ
+            </button>
+          )}
+        </div>
 
         <div className="min-w-0 text-center flex-1">
           <div className="text-xs sm:text-sm font-medium text-[#1C1917] truncate max-w-[200px] sm:max-w-[340px] mx-auto">
@@ -1080,6 +1097,16 @@ export function StudyStageView({
                           </span>
                         )}
                       </button>
+                      {isRevealed && onInspectCardInTimeline && (
+                        <button
+                          type="button"
+                          onClick={() => onInspectCardInTimeline(card)}
+                          className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#1E3A8A] hover:underline"
+                        >
+                          <CalendarRange className="w-3 h-3" aria-hidden="true" />
+                          <span>年表でこの出来事を確認 →</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="lg:col-span-2 grid grid-cols-2 gap-1.5 shrink-0">
@@ -1156,6 +1183,48 @@ export function StudyStageView({
             </p>
           </div>
 
+          {againCardIds.length > 0 && onInspectCardInTimeline && (
+            <div className="text-left max-w-xl mx-auto border border-[#E6E0D6] rounded-xl bg-[#FBF9F5] p-3.5 sm:p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#991B1B]">
+                  間違えた問題（年表で背景と流れを確認）
+                </span>
+                <span className="text-[11px] font-mono tabular-nums text-[#78716C]">
+                  {againCardIds.length}問
+                </span>
+              </div>
+              <ul className="divide-y divide-[#E6E0D6]/70">
+                {againCardIds.slice(0, 6).map((cardId) => {
+                  const missed = allCardsMap[cardId];
+                  if (!missed) return null;
+                  return (
+                    <li
+                      key={cardId}
+                      className="py-2 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#9A3412] truncate">
+                          {missed.back}
+                        </p>
+                        <p className="text-[11px] text-[#57534E] truncate">
+                          {missed.unit} · {missed.front}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onInspectCardInTimeline(missed)}
+                        className="inline-flex items-center gap-1 min-h-[34px] px-2.5 text-[11px] font-medium text-[#1E3A8A] bg-white border border-[#BFDBFE] hover:border-[#1E3A8A] rounded-md transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <CalendarRange className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>年表で確認</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 pt-2">
             {againCardIds.length > 0 && (
               <button
@@ -1179,8 +1248,17 @@ export function StudyStageView({
               onClick={onBackToHub}
               className="min-h-[48px] px-4 text-sm font-medium text-[#57534E] hover:text-[#1C1917] border border-[#E6E0D6] rounded-xl sm:rounded-lg transition-colors whitespace-nowrap"
             >
-              学習に戻る
+              一問一答一覧
             </button>
+            {onReturnToTimeline && (
+              <button
+                type="button"
+                onClick={onReturnToTimeline}
+                className="min-h-[48px] px-4 text-sm font-medium text-[#9A3412] bg-[#FFF5F2] hover:bg-[#FEE2E2] border border-[#9A3412]/35 rounded-xl sm:rounded-lg transition-colors whitespace-nowrap"
+              >
+                年表に戻る
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -1379,6 +1457,20 @@ export function StudyStageView({
                       </p>
                     )}
 
+                    {onInspectCardInTimeline && (
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
+                          data-testid="study-jump-to-timeline-event"
+                          onClick={() => onInspectCardInTimeline(currentCard)}
+                          className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-medium text-[#1E3A8A] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap"
+                        >
+                          <CalendarRange className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>年表でこの出来事の流れを確認 →</span>
+                        </button>
+                      </div>
+                    )}
+
                     {currentCard.tags.length > 0 && (
                       <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#78716C]">
                         {currentCard.tags.map((t, idx) => (
@@ -1477,7 +1569,7 @@ export function StudyStageView({
             )}
 
             {/* Mobile Fixed Thumb-Zone Action Dock (Compact <= 68px) */}
-            <div className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#FBF9F5]/95 backdrop-blur-md border-t border-[#E6E0D6] px-3 pt-2 pb-2.5 pb-safe">
+            <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#FBF9F5]/95 backdrop-blur-md border-t border-[#E6E0D6] px-3 pt-2 pb-2.5 pb-safe">
               {!isFlipped ? (
                 <div className="flex items-center gap-1.5">
                   <button

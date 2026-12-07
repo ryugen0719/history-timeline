@@ -9,8 +9,9 @@ export interface SampleDatasetPreset {
   data: HistoricalDatabase;
 }
 
-export const DEFAULT_TIMELINE_VERSION = 'term3-exam-2026-v1';
+export const DEFAULT_TIMELINE_VERSION = 'term3-exam-2026-v4';
 const LEGACY_DEFAULT_TITLE = '幕末〜明治維新：近代日本の夜明け';
+const PREVIOUS_TERM3_TITLE = '第三回定期考査範囲';
 
 const TERM3_TIMELINE_DATA = term3TimelineJson as HistoricalDatabase;
 
@@ -43,7 +44,7 @@ export const SAMPLE_DATASETS: SampleDatasetPreset[] = [
     id: 'term3-exam',
     name: '第三回定期考査範囲',
     subtitle:
-      '近代的な国際関係・帝国主義・第一次世界大戦・アジアの民族運動（17世紀〜1936年 / 198件）',
+      '全15プリント（20〜34）完全網羅・近代国際関係〜大衆社会・大正デモクラシー・世界恐慌（流れ統合55テーマ）',
     data: TERM3_TIMELINE_DATA,
   },
   {
@@ -615,12 +616,25 @@ function isLegacyDefaultDataset(
   db: HistoricalDatabase,
   savedTitle: string | null
 ): boolean {
-  return (
+  const isBakumatsuLegacy =
     savedTitle === LEGACY_DEFAULT_TITLE &&
     db.events.length === 14 &&
     db.events[0]?.id === 'E001' &&
-    db.events[0]?.title === 'ペリー来航'
-  );
+    db.events[0]?.title === 'ペリー来航';
+
+  const isTerm3V1Default =
+    savedTitle === PREVIOUS_TERM3_TITLE &&
+    db.events.length === 198 &&
+    db.events[0]?.id === 'E001' &&
+    db.events[0]?.title === '主権国家体制の成立';
+
+  const isTerm3V2Default =
+    savedTitle === PREVIOUS_TERM3_TITLE &&
+    db.events.length === 48 &&
+    db.events[0]?.id === 'C001' &&
+    db.events[0]?.title === '主権国家体制の成立';
+
+  return isBakumatsuLegacy || isTerm3V1Default || isTerm3V2Default;
 }
 
 export function resolveInitialTimelineState(params: {

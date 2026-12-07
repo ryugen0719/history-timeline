@@ -20,6 +20,49 @@ export type Certainty = 'explicit' | 'inferred';
 
 export type ImportanceLevel = 1 | 2 | 3;
 
+export type EventNotationKind =
+  | 'war'
+  | 'treaty'
+  | 'alliance'
+  | 'conference'
+  | 'economy'
+  | 'revolution'
+  | 'diplomacy'
+  | 'politics';
+
+export interface WarMatchup {
+  sideA: string;
+  sideB: string;
+  winner?: 'A' | 'B' | 'draw' | 'unresolved';
+  resultNote?: string;
+}
+
+export interface TreatySummary {
+  parties: string;
+  terms: string;
+}
+
+export interface AllianceSummary {
+  members: string[];
+  purpose?: string;
+}
+
+export interface ConferenceSummary {
+  venue?: string;
+  outcome: string;
+}
+
+export interface EventFlowStep {
+  date: string;
+  title: string;
+  detail?: string;
+  kind?: EventNotationKind;
+  war?: WarMatchup;
+  treaty?: TreatySummary;
+  alliance?: AllianceSummary;
+  conference?: ConferenceSummary;
+}
+
 export interface HistoricalEvent {
   id: string;
   date: string;
@@ -35,15 +78,29 @@ export interface HistoricalEvent {
   importance: ImportanceLevel;
   source: string;
   certainty: Certainty;
+  unit?: string;
+  event_kind?: EventNotationKind;
+  war?: WarMatchup;
+  treaty?: TreatySummary;
+  alliance?: AllianceSummary;
+  conference?: ConferenceSummary;
+  flow_steps?: EventFlowStep[];
+  key_terms?: string[];
+  sort_key?: number;
 }
 
 export interface HistoricalDatabase {
   events: HistoricalEvent[];
 }
 
-export type ViewMode = 'timeline' | 'places' | 'people' | 'flashcards';
+export type ViewMode =
+  | 'timeline'
+  | 'places'
+  | 'people'
+  | 'flashcards'
+  | 'mastery';
 export type SortOrder = 'asc' | 'desc';
-export type TimelineGroupMode = 'era' | 'color';
+export type TimelineGroupMode = 'unit' | 'era' | 'color';
 
 export type AssignedColorId =
   | 'vermilion'
@@ -172,6 +229,7 @@ export type EventImagesMap = Record<string, EventImageItem[]>;
 export interface TimelineFilters {
   search: string;
   category: EventCategory | 'all';
+  unit: string | 'all';
   importance: ImportanceLevel | 'all';
   certainty: Certainty | 'all';
   place: string | 'all';

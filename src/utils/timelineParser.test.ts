@@ -31,6 +31,7 @@ import {
 const BASE_FILTERS: TimelineFilters = {
   search: '',
   category: 'all',
+  unit: 'all',
   importance: 'all',
   certainty: 'all',
   place: 'all',
@@ -393,14 +394,14 @@ test('resolveInitialTimelineState defaults to 第三回定期考査範囲, migra
   const bakumatsu = SAMPLE_DATASETS.find((d) => d.id === 'bakumatsu-meiji')!;
   const french = SAMPLE_DATASETS.find((d) => d.id === 'french-revolution')!;
 
-  // 1. Fresh load -> 第三回定期考査範囲 (198 events)
+  // 1. Fresh load -> 第三回定期考査範囲 (55 consolidated story themes across all 15 prints 20〜34)
   const fresh = resolveInitialTimelineState({
     savedJson: null,
     savedTitle: null,
     savedDefaultVersion: null,
   });
   assert.equal(fresh.title, '第三回定期考査範囲');
-  assert.equal(fresh.db.events.length, 198);
+  assert.equal(fresh.db.events.length, 55);
   assert.equal(fresh.migratedFromLegacyDefault, false);
 
   // 2. Returning user with untouched old default -> auto-upgrades to 第三回定期考査範囲
@@ -410,7 +411,7 @@ test('resolveInitialTimelineState defaults to 第三回定期考査範囲, migra
     savedDefaultVersion: null,
   });
   assert.equal(migrated.title, '第三回定期考査範囲');
-  assert.equal(migrated.db.events.length, 198);
+  assert.equal(migrated.db.events.length, 55);
   assert.equal(migrated.migratedFromLegacyDefault, true);
 
   // 3. User explicitly switches back to Bakumatsu after migration -> respected
@@ -433,3 +434,4 @@ test('resolveInitialTimelineState defaults to 第三回定期考査範囲, migra
   assert.equal(custom.db.events.length, 9);
   assert.equal(custom.migratedFromLegacyDefault, false);
 });
+

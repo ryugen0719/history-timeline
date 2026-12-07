@@ -1,69 +1,97 @@
-import { useMemo } from 'react';
+import { useMemo, useState, type KeyboardEvent } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   BookOpen,
-  Coins,
-  Crown,
-  FlaskConical,
-  GraduationCap,
-  Handshake,
-  Landmark,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Palette,
-  Scale,
-  ScrollText,
-  ShieldAlert,
-  Ship,
   Star,
-  Swords,
-  TrainFront,
-  Users,
 } from 'lucide-react';
+import { getPrintStoryForUnit } from '../data/printStories';
 import {
   COLOR_PALETTE,
   type ColorLabelsMap,
   type EventColorsMap,
   type HistoricalEvent,
-  type PersonProfilesMap,
   type TimelineGroupMode,
 } from '../types/timeline';
-import { resolveEventIcon, type EventIconKind } from '../utils/eventIcon';
+import {
+  buildFlowKindChain,
+  NOTATION_META,
+  resolveEventNotationKind,
+  resolveStepNotationKind,
+} from '../utils/eventNotation';
 import { findRelatedEventIdsForHighlight } from '../utils/regionGrouping';
 import {
+  extractEventUnit,
   getEventFocusRelation,
   groupEventsByColor,
   groupEventsByEra,
+  groupEventsByUnit,
+  parseUnitMeta,
 } from '../utils/timelineParser';
-import { PersonAvatar } from './PersonAvatar';
-
-const ICON_COMPONENTS: Record<EventIconKind, typeof Landmark> = {
-  ship: Ship,
-  handshake: Handshake,
-  scroll: ScrollText,
-  scale: Scale,
-  'shield-alert': ShieldAlert,
-  swords: Swords,
-  train: TrainFront,
-  graduation: GraduationCap,
-  coins: Coins,
-  flask: FlaskConical,
-  palette: Palette,
-  book: BookOpen,
-  crown: Crown,
-  users: Users,
-  landmark: Landmark,
-};
+import {
+  AllianceBlock,
+  ConferenceBlock,
+  NotationStamp,
+  TreatyBlock,
+  WarMatchupBlock,
+} from './NotationBlocks';
+import { getEventKeyTerms, RedSheetText } from './RedSheetText';
 
 interface TimelineViewProps {
   events: HistoricalEvent[];
   allEvents: HistoricalEvent[];
   selectedEventId: string | null;
   groupMode: TimelineGroupMode;
+  activePrintUnit: string | null;
+  prevPrintUnit: string | null;
+  nextPrintUnit: string | null;
+  onSelectPrintUnit: (unit: string) => void;
+  onJumpToFlashcardsUnit?: (unit: string) => void;
+  isActivePrintReviewed?: boolean;
+  onTogglePrintReviewed?: (unit: string) => void;
   eventColors: EventColorsMap;
   colorLabels: ColorLabelsMap;
-  personProfiles: PersonProfilesMap;
+  redSheetMode: boolean;
+  cramMode: boolean;
+  expandAllFlows: boolean;
+  revealedTermKeys: ReadonlySet<string>;
+  onToggleRevealTerm: (termKey: string) => void;
   onSelectEvent: (eventId: string) => void;
   onClearSelection?: () => void;
   onOpenColorEdit: () => void;
   onResetFilters: () => void;
+}
+
+function getDateSpan(events: HistoricalEvent[]): string {
+  if (events.length === 0) return '';
+  let minYear = Number.POSITIVE_INFINITY;
+  let maxYear = Number.NEGATIVE_INFINITY;
+  for (const ev of events) {
+    const matches = ev.date.match(/\d{3,4}/g);
+    if (!matches) continue;
+    for (const m of matches) {
+      const y = Number.parseInt(m, 10);
+      if (y >= 100 && y <= 2100) {
+        if (y < minYear) minYear = y;
+        if (y > maxYear) maxYear = y;
+      }
+    }
+  }
+  const first = events[0]?.date ?? '';
+  if (first.includes('世紀') && Number.isFinite(maxYear)) {
+    return `${first} 〜 ${maxYear}`;
+  }
+  if (Number.isFinite(minYear) && Number.isFinite(maxYear)) {
+    return minYear === maxYear ? `${minYear}` : `${minYear} 〜 ${maxYear}`;
+  }
+  const last = events[events.length - 1]?.date ?? '';
+  if (!first) return '';
+  if (!last || first === last) return first;
+  return `${first} 〜 ${last}`;
 }
 
 export function TimelineView({
@@ -71,14 +99,42 @@ export function TimelineView({
   allEvents,
   selectedEventId,
   groupMode,
+  activePrintUnit,
+  prevPrintUnit,
+  nextPrintUnit,
+  onSelectPrintUnit,
+  onJumpToFlashcardsUnit,
+  isActivePrintReviewed = false,
+  onTogglePrintReviewed,
   eventColors,
   colorLabels,
-  personProfiles,
+  redSheetMode,
+  cramMode,
+  expandAllFlows,
+  revealedTermKeys,
+  onToggleRevealTerm,
   onSelectEvent,
   onClearSelection,
   onOpenColorEdit,
   onResetFilters,
 }: TimelineViewProps) {
+  const [expandedEventIds, setExpandedEventIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [isStoryExpanded, setIsStoryExpanded] = useState(false);
+
+  const toggleEventFlow = (eventId: string) => {
+    setExpandedEventIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(eventId)) {
+        next.delete(eventId);
+      } else {
+        next.add(eventId);
+      }
+      return next;
+    });
+  };
+
   const selectedEvent = useMemo(
     () =>
       selectedEventId
@@ -101,7 +157,7 @@ export function TimelineView({
           該当する出来事が見つかりませんでした
         </h2>
         <p className="text-sm text-[#57534E] mb-5">
-          検索語や分野・色の絞り込みを変更してお試しください。
+          検索語や絞り込み条件を変更してお試しください。
         </p>
         <button
           type="button"
@@ -114,109 +170,210 @@ export function TimelineView({
     );
   }
 
-  const sections =
-    groupMode === 'color'
-      ? groupEventsByColor(events, eventColors, colorLabels).map((g) => ({
-          key: g.colorId,
-          title: g.label,
-          swatchHex: g.swatchHex,
+  const activePrintMeta = activePrintUnit
+    ? parseUnitMeta(activePrintUnit)
+    : null;
+  const prevPrintMeta = prevPrintUnit ? parseUnitMeta(prevPrintUnit) : null;
+  const nextPrintMeta = nextPrintUnit ? parseUnitMeta(nextPrintUnit) : null;
+
+  const sections = activePrintUnit
+    ? [
+        {
+          key: activePrintUnit,
+          title: activePrintUnit,
+          unitLabel: activePrintUnit,
+          swatchHex: null as string | null,
+          hideHeader: true,
+          events,
+        },
+      ]
+    : groupMode === 'unit'
+      ? groupEventsByUnit(events).map((g) => ({
+          key: g.unitLabel,
+          title: g.meta.number
+            ? `プリント ${g.meta.number}　${g.meta.title}`
+            : g.unitLabel,
+          unitLabel: g.unitLabel !== 'その他' ? g.unitLabel : null,
+          swatchHex: null as string | null,
+          hideHeader: false,
           events: g.events,
         }))
-      : groupEventsByEra(events).map((g) => ({
-          key: g.eraLabel,
-          title: g.eraLabel,
-          swatchHex: null as string | null,
-          events: g.events,
-        }));
+      : groupMode === 'color'
+        ? groupEventsByColor(events, eventColors, colorLabels).map((g) => ({
+            key: g.colorId,
+            title: g.label,
+            unitLabel: null as string | null,
+            swatchHex: g.swatchHex,
+            hideHeader: false,
+            events: g.events,
+          }))
+        : groupEventsByEra(events).map((g) => ({
+            key: g.eraLabel,
+            title: g.eraLabel,
+            unitLabel: null as string | null,
+            swatchHex: null as string | null,
+            hideHeader: false,
+            events: g.events,
+          }));
 
   const hasAnyColoredInView = events.some((ev) => Boolean(eventColors[ev.id]));
   const visibleRelatedCount = events.filter((ev) =>
     relatedEventIds.has(ev.id)
   ).length;
 
-  const scrollToSection = (sectionKey: string) => {
-    const el = document.getElementById(`timeline-section-${encodeURIComponent(sectionKey)}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
   return (
-    <div className="space-y-5 sm:space-y-7" data-testid="timeline-list">
-      {/* Quick Era / Group Jump Strip (especially helpful on smartphones) */}
-      {sections.length > 1 && (
-        <nav
-          aria-label="時代・グループへジャンプ"
-          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 pb-0.5"
+    <div className="space-y-5 sm:space-y-6" data-testid="timeline-list">
+      {/* Focused Editorial Print Header (when studying a single print) */}
+      {activePrintUnit && activePrintMeta && (
+        <header
+          data-testid="active-print-header"
+          className="pb-4 border-b border-[#D6CEBE] flex flex-col sm:flex-row sm:items-end justify-between gap-3"
         >
-          {sections.map((sec) => (
-            <button
-              key={sec.key}
-              type="button"
-              onClick={() => scrollToSection(sec.key)}
-              className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 sm:px-2.5 py-1 text-xs font-medium text-[#44403C] bg-white border border-[#E6E0D6] hover:border-[#9A3412] hover:text-[#9A3412] rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              {sec.swatchHex && (
-                <span
-                  className="w-2 h-2 rounded-[2px] shrink-0"
-                  style={{ backgroundColor: sec.swatchHex }}
-                  aria-hidden="true"
-                />
-              )}
-              <span>{sec.title}</span>
-              <span className="font-mono tabular-nums text-[11px] text-[#78716C]">
-                {sec.events.length}
-              </span>
-            </button>
-          ))}
-        </nav>
-      )}
-
-      {/* Focus Banner: always visible on desktop, on mobile shown only when an event is selected */}
-      <div
-        className={`${
-          selectedEvent ? 'flex' : 'hidden sm:flex'
-        } flex-wrap items-center justify-between gap-2 min-h-[38px] px-3.5 py-2 bg-[#F4F0E8]/75 border border-[#E6E0D6] rounded-xl sm:rounded-md text-xs text-[#44403C]`}
-        data-testid="timeline-focus-banner"
-        data-active={Boolean(selectedEvent)}
-      >
-        {selectedEvent ? (
-          <>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
-              <span className="truncate max-w-[240px] sm:max-w-none">
-                選択中:{' '}
-                <strong className="font-serif text-[#1C1917]">
-                  {selectedEvent.title}
-                </strong>
-              </span>
-              {visibleRelatedCount > 0 ? (
-                <span className="font-medium text-[#1D4ED8]">
-                  関連 {visibleRelatedCount}件を強調中
-                </span>
-              ) : (
-                <span className="text-[#78716C] hidden sm:inline">
-                  選択中のみ強調表示（もう一度タップで解除）
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#78716C] mb-1">
+              {activePrintMeta.number && (
+                <span className="font-mono font-semibold text-[#9A3412]">
+                  プリント {activePrintMeta.number}
                 </span>
               )}
+              {activePrintMeta.number && <span aria-hidden="true">·</span>}
+              <span className="font-mono tabular-nums">
+                {getDateSpan(events)}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {events.length}つの流れ
+              </span>
             </div>
-            {onClearSelection && (
+            <h1 className="text-xl sm:text-2xl font-serif font-bold text-[#1C1917] leading-snug">
+              {activePrintMeta.title}
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onTogglePrintReviewed && (
               <button
                 type="button"
-                onClick={onClearSelection}
-                className="min-h-[32px] sm:min-h-0 px-1 text-xs font-medium text-[#57534E] hover:text-[#1C1917] underline underline-offset-2 shrink-0"
+                onClick={() => onTogglePrintReviewed(activePrintUnit)}
+                aria-pressed={isActivePrintReviewed}
+                data-testid="print-header-reviewed-toggle"
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[42px] sm:min-h-[36px] px-3 py-2 sm:py-1.5 text-xs sm:text-sm font-medium rounded-xl sm:rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                  isActivePrintReviewed
+                    ? 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]'
+                    : 'bg-white text-[#57534E] border-[#D6CEBE] hover:border-[#1C1917] hover:text-[#1C1917]'
+                }`}
               >
-                選択を解除
+                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{isActivePrintReviewed ? '理解済' : '理解チェック'}</span>
               </button>
             )}
-          </>
-        ) : (
-          <span className="text-[#78716C]">
-            出来事をタップすると関連する出来事を強調表示し、それ以外を薄く表示します
-          </span>
-        )}
-      </div>
+            {onJumpToFlashcardsUnit && (
+              <button
+                type="button"
+                onClick={() => onJumpToFlashcardsUnit(activePrintUnit)}
+                data-testid="print-header-flashcards-cta"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[42px] sm:min-h-[36px] px-4 py-2 sm:py-1.5 text-xs sm:text-sm font-medium bg-[#1C1917] text-[#FBF9F5] hover:bg-[#9A3412] rounded-xl sm:rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>このプリントの一問一答</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </header>
+      )}
 
-      {groupMode === 'color' && !hasAnyColoredInView && (
+      {/* 30-Second Print Story Guide (concise 1-line headline + expandable 3-step arc) */}
+      {activePrintUnit &&
+        (() => {
+          const story = getPrintStoryForUnit(activePrintUnit);
+          if (!story) return null;
+          return (
+            <section
+              aria-label="このプリントの30秒ストーリー"
+              data-testid="print-story-card"
+              className="bg-[#F4F0E8]/75 border border-[#E6E0D6] rounded-xl px-4 py-3 space-y-2.5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-mono font-semibold text-[#9A3412]">
+                    30秒で掴む全体像
+                  </div>
+                  <p className="text-sm font-serif font-semibold text-[#1C1917] leading-snug mt-0.5">
+                    {story.headline}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsStoryExpanded((prev) => !prev)}
+                  aria-expanded={isStoryExpanded}
+                  data-testid="print-story-toggle"
+                  className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 text-xs font-medium text-[#57534E] hover:text-[#1C1917] bg-white border border-[#D6CEBE] rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  {isStoryExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>{isStoryExpanded ? '閉じる' : '流れを読む'}</span>
+                </button>
+              </div>
+
+              {isStoryExpanded && (
+                <div className="pt-2.5 border-t border-[#E6E0D6] space-y-2.5 text-xs leading-relaxed">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="bg-white/85 border border-[#E6E0D6] rounded-lg p-2.5">
+                      <div className="font-mono text-[11px] font-bold text-[#9A3412] mb-1">
+                        1. 背景・なぜ
+                      </div>
+                      <p className="text-[#44403C]">{story.background}</p>
+                    </div>
+                    <div className="bg-white/85 border border-[#E6E0D6] rounded-lg p-2.5">
+                      <div className="font-mono text-[11px] font-bold text-[#1C1917] mb-1">
+                        2. 転換点・展開
+                      </div>
+                      <p className="text-[#44403C]">{story.turningPoint}</p>
+                    </div>
+                    <div className="bg-white/85 border border-[#E6E0D6] rounded-lg p-2.5">
+                      <div className="font-mono text-[11px] font-bold text-[#1D4ED8] mb-1">
+                        3. 結果・次へ
+                      </div>
+                      <p className="text-[#44403C]">{story.outcome}</p>
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-[#57534E]">
+                    <span className="font-semibold text-[#1C1917]">必出語句:</span>{' '}
+                    {story.mustKnowTerms.join(' · ')}
+                  </div>
+                </div>
+              )}
+            </section>
+          );
+        })()}
+
+      {/* Quiet Selection Context Bar (only when a card is actively focused with related links) */}
+      {selectedEvent && visibleRelatedCount > 0 && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#F5F8FF] border border-[#BFDBFE] rounded-lg text-xs text-[#1E3A8A]"
+          data-testid="timeline-focus-banner"
+        >
+          <span>
+            「{selectedEvent.title}」と関連する {visibleRelatedCount}
+            件を強調中
+          </span>
+          {onClearSelection && (
+            <button
+              type="button"
+              onClick={onClearSelection}
+              className="font-medium underline underline-offset-2 shrink-0"
+            >
+              解除
+            </button>
+          )}
+        </div>
+      )}
+
+      {!activePrintUnit && groupMode === 'color' && !hasAnyColoredInView && (
         <div className="bg-white border border-[#D6CEBE] rounded-xl sm:rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="text-xs sm:text-sm text-[#44403C]">
             まだ色分けが設定されていないため、すべて「未分類」に表示されています。
@@ -224,7 +381,7 @@ export function TimelineView({
           <button
             type="button"
             onClick={onOpenColorEdit}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] sm:min-h-0 px-3 py-1.5 text-xs font-medium bg-[#1C1917] text-[#FBF9F5] hover:bg-[#9A3412] rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 text-xs font-medium bg-[#1C1917] text-[#FBF9F5] hover:bg-[#9A3412] rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             <Palette className="w-3.5 h-3.5" aria-hidden="true" />
             色分け編集を開く
@@ -233,12 +390,6 @@ export function TimelineView({
       )}
 
       {sections.map((section) => {
-        const hasFocusedEventInSection =
-          !selectedEvent ||
-          section.events.some(
-            (ev) => ev.id === selectedEvent.id || relatedEventIds.has(ev.id)
-          );
-
         return (
           <section
             key={section.key}
@@ -246,28 +397,37 @@ export function TimelineView({
             aria-label={section.title}
             className="scroll-mt-20"
           >
-            {/* Quiet Section Header */}
-            <div
-              className={`flex items-baseline justify-between border-b border-[#D6CEBE] pb-1.5 mb-3.5 sm:mb-4 transition-opacity duration-100 ${
-                hasFocusedEventInSection ? 'opacity-100' : 'opacity-45'
-              }`}
-            >
-              <h2 className="text-base sm:text-xl font-serif font-bold text-[#1C1917] inline-flex items-center gap-2">
-                {section.swatchHex && (
-                  <span
-                    className="w-3 h-3 rounded-[2px] shrink-0"
-                    style={{ backgroundColor: section.swatchHex }}
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{section.title}</span>
-              </h2>
-              <span className="text-xs font-mono tabular-nums text-[#78716C]">
-                {section.events.length}件
-              </span>
-            </div>
+            {/* Section Header (only in Full Range view) */}
+            {!section.hideHeader && (
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#D6CEBE] pb-1.5 mb-3.5 sm:mb-4">
+                <h2 className="text-base sm:text-lg font-serif font-bold text-[#1C1917] inline-flex items-center gap-2">
+                  {section.swatchHex && (
+                    <span
+                      className="w-3 h-3 rounded-[2px] shrink-0"
+                      style={{ backgroundColor: section.swatchHex }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{section.title}</span>
+                </h2>
+                <div className="flex items-center gap-3 text-xs">
+                  {section.unitLabel && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectPrintUnit(section.unitLabel!)}
+                      className="font-medium text-[#9A3412] hover:underline underline-offset-2 whitespace-nowrap"
+                    >
+                      このプリントだけ学ぶ →
+                    </button>
+                  )}
+                  <span className="font-mono tabular-nums text-[#78716C]">
+                    {section.events.length}件
+                  </span>
+                </div>
+              </div>
+            )}
 
-            {/* Chronological Rows */}
+            {/* Clean Chronological Rows */}
             <div className="relative space-y-3 sm:space-y-3.5">
               {section.events.map((ev, index) => {
                 const focusRelation = getEventFocusRelation(
@@ -280,74 +440,76 @@ export function TimelineView({
                   focusRelation === 'related-before' ||
                   focusRelation === 'related-after' ||
                   focusRelation === 'related';
-                const isUnrelated = focusRelation === 'unrelated';
+                const isUnrelated =
+                  visibleRelatedCount > 0 && focusRelation === 'unrelated';
                 const isLast = index === section.events.length - 1;
                 const assignedColorId = eventColors[ev.id];
                 const colorDef = assignedColorId
                   ? COLOR_PALETTE.find((c) => c.id === assignedColorId)
                   : undefined;
 
-                const relatedLabel =
-                  focusRelation === 'related-before'
-                    ? '関連（前）'
-                    : focusRelation === 'related-after'
-                      ? '関連（次）'
-                      : '関連';
-                const relatedDesktopLabel =
-                  focusRelation === 'related-before'
-                    ? '関連（前の経緯）'
-                    : focusRelation === 'related-after'
-                      ? '関連（次の展開）'
-                      : '関連';
+                const eventKind = resolveEventNotationKind(ev);
+                const unitLabel = extractEventUnit(ev);
+                const unitMeta = unitLabel ? parseUnitMeta(unitLabel) : null;
+                const keyTerms = getEventKeyTerms(ev);
+                const flowSteps = ev.flow_steps ?? [];
+                const flowKindChain = buildFlowKindChain(flowSteps);
+                const hasStructuredSummary = Boolean(
+                  ev.war || ev.alliance || ev.treaty || ev.conference
+                );
+                const isStepsExpanded =
+                  expandAllFlows || expandedEventIds.has(ev.id);
+
+                const handleCardKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectEvent(ev.id);
+                  }
+                };
 
                 return (
                   <div
                     key={`${section.key}-${ev.id}`}
                     data-focus-state={focusRelation}
-                    className={`relative flex items-stretch gap-2.5 sm:gap-5 transition-opacity duration-100 ${
+                    data-event-id={ev.id}
+                    data-event-kind={eventKind}
+                    className={`relative flex items-stretch gap-2.5 sm:gap-5 transition-opacity duration-150 ${
                       isUnrelated
-                        ? 'opacity-40 hover:opacity-95 focus-within:opacity-95'
+                        ? 'opacity-45 hover:opacity-100 focus-within:opacity-100'
                         : 'opacity-100'
                     }`}
                   >
-                    {/* Desktop Left Date Column (on mobile, date moves inside card header to double readable text width!) */}
+                    {/* Desktop Left Date Column */}
                     <div className="hidden sm:block sm:w-28 shrink-0 pt-3.5 text-right">
                       <div
-                        className={`text-sm font-mono tabular-nums leading-tight break-words ${
+                        className={`text-sm font-mono tabular-nums leading-tight ${
                           isSelected
-                            ? 'font-bold text-[#1C1917]'
+                            ? 'font-bold text-[#9A3412]'
                             : isRelated
                               ? 'font-semibold text-[#1D4ED8]'
-                              : 'font-medium text-[#1C1917]'
+                              : 'font-medium text-[#44403C]'
                         }`}
                       >
                         {ev.date}
                       </div>
-                      {ev.date_precision === 'unknown' && (
-                        <div className="text-[11px] text-[#78716C] mt-0.5">
-                          年代不明
-                        </div>
-                      )}
                     </div>
 
-                    {/* Vertical Hairline Spine & Geometric Importance Marker */}
+                    {/* Vertical Hairline Spine */}
                     <div
-                      className="relative flex flex-col items-center shrink-0 w-3.5 sm:w-4 pt-4"
+                      className="relative flex flex-col items-center shrink-0 w-2.5 sm:w-3.5 pt-4"
                       aria-hidden="true"
                     >
                       {!isLast && (
-                        <div className="absolute top-6 bottom-[-1.15rem] sm:bottom-[-1.35rem] w-px bg-[#D6CEBE]" />
+                        <div className="absolute top-6 bottom-[-1.15rem] sm:bottom-[-1.3rem] w-px bg-[#D6CEBE]" />
                       )}
                       <div
-                        className={`relative z-10 rotate-45 ${
+                        className={`relative z-10 rounded-full transition-transform ${
                           ev.importance === 3
-                            ? 'w-2.5 h-2.5 sm:w-3 sm:h-3 bg-[#9A3412] border border-[#9A3412]'
-                            : ev.importance === 2
-                              ? 'w-2.5 h-2.5 bg-[#FBF9F5] border-2 border-[#57534E]'
-                              : 'w-2 h-2 bg-[#D6CEBE] border border-[#78716C]'
+                            ? 'w-2.5 h-2.5 bg-[#9A3412]'
+                            : 'w-2 h-2 bg-[#FBF9F5] border-2 border-[#78716C]'
                         } ${
                           isSelected
-                            ? 'scale-125 ring-4 ring-[#1C1917]/15'
+                            ? 'scale-125 ring-4 ring-[#9A3412]/20'
                             : isRelated
                               ? 'scale-115 ring-4 ring-[#1D4ED8]/20'
                               : ''
@@ -355,16 +517,12 @@ export function TimelineView({
                         style={
                           isRelated && !colorDef
                             ? {
-                                backgroundColor:
-                                  ev.importance === 2 ? '#FBF9F5' : '#1D4ED8',
+                                backgroundColor: '#1D4ED8',
                                 borderColor: '#1D4ED8',
                               }
                             : colorDef
                               ? {
-                                  backgroundColor:
-                                    ev.importance === 2
-                                      ? '#FBF9F5'
-                                      : colorDef.swatchHex,
+                                  backgroundColor: colorDef.swatchHex,
                                   borderColor: colorDef.swatchHex,
                                 }
                               : undefined
@@ -372,220 +530,300 @@ export function TimelineView({
                       />
                     </div>
 
-                    {/* Focused Study Event Card */}
-                    {(() => {
-                      const iconMeta = resolveEventIcon(ev);
-                      const ItemIcon = ICON_COMPONENTS[iconMeta.kind];
+                    {/* Calm, Scannable Archival Card */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => onSelectEvent(ev.id)}
+                      onKeyDown={handleCardKeyDown}
+                      aria-pressed={isSelected}
+                      className={`flex-1 min-w-0 text-left cursor-pointer transition-colors duration-150 rounded-xl sm:rounded-lg px-4 py-3.5 sm:px-5 sm:py-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917] ${
+                        isSelected
+                          ? 'bg-white border border-[#1C1917] shadow-xs'
+                          : isRelated
+                            ? 'bg-[#F5F8FF] border border-[#93C5FD] hover:border-[#1D4ED8]'
+                            : 'bg-white border border-[#E6E0D6] hover:border-[#B8AFA0]'
+                      }`}
+                      style={
+                        colorDef
+                          ? {
+                              backgroundColor: colorDef.surfaceHex,
+                              borderColor: isSelected
+                                ? '#1C1917'
+                                : colorDef.borderHex,
+                            }
+                          : undefined
+                      }
+                    >
+                      {/* Layer 1: Quiet Single-Line Kicker (Date on mobile + Event Type + Importance) */}
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-1.5 min-w-0 text-xs">
+                          <span className="sm:hidden font-mono tabular-nums font-semibold text-[#9A3412] whitespace-nowrap shrink-0">
+                            {ev.date}
+                          </span>
+                          <span
+                            className="sm:hidden text-[#D6CEBE]"
+                            aria-hidden="true"
+                          >
+                            ·
+                          </span>
+                          <NotationStamp kind={eventKind} size="xs" />
+                          {!activePrintUnit && unitMeta && (
+                            <>
+                              <span
+                                className="text-[#D6CEBE]"
+                                aria-hidden="true"
+                              >
+                                ·
+                              </span>
+                              <span className="text-[11px] text-[#78716C] truncate min-w-0">
+                                {unitMeta.number
+                                  ? `${unitMeta.number} ${unitMeta.shortTitle}`
+                                  : unitMeta.shortTitle}
+                              </span>
+                            </>
+                          )}
+                        </div>
 
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => onSelectEvent(ev.id)}
-                          aria-pressed={isSelected}
-                          className={`flex-1 min-w-0 text-left rounded-xl sm:rounded-lg border px-3.5 py-3 sm:px-5 sm:py-3.5 active:scale-[0.995] transition-all duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917] ${
-                            isSelected
-                              ? 'bg-white border-[#1C1917] ring-2 ring-[#1C1917]/80 shadow-sm'
-                              : isRelated
-                                ? 'bg-[#F5F8FF] border-[#1D4ED8] ring-1 ring-[#1D4ED8]/45 shadow-xs hover:bg-[#EDF3FF]'
-                                : 'bg-white/95 sm:bg-white/90 border-[#E6E0D6] hover:bg-white hover:border-[#A8A29E]'
-                          }`}
-                          style={
-                            colorDef
-                              ? {
-                                  backgroundColor: colorDef.surfaceHex,
-                                  borderColor: isSelected
-                                    ? '#1C1917'
-                                    : isRelated
-                                      ? '#1D4ED8'
-                                      : colorDef.borderHex,
-                                }
-                              : undefined
-                          }
-                        >
-                          <div className="flex items-start gap-3">
-                            {/* Desktop icon box (on mobile shown compactly inline with date to maximize text width) */}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {ev.importance === 3 && (
+                            <Star
+                              className="w-3.5 h-3.5 fill-[#9A3412] text-[#9A3412]"
+                              aria-label="最重要"
+                            />
+                          )}
+                          {colorDef && (
                             <span
-                              title={iconMeta.label}
-                              aria-hidden="true"
-                              className={`hidden sm:flex w-8 h-8 rounded-md border items-center justify-center shrink-0 mt-0.5 ${
-                                isRelated && !colorDef
-                                  ? 'bg-white border-[#1D4ED8]/40 text-[#1D4ED8]'
-                                  : colorDef
-                                    ? 'bg-white/80'
-                                    : ev.importance === 3
-                                      ? 'bg-[#F4F0E8] border-[#D6CEBE] text-[#9A3412]'
-                                      : 'bg-[#F4F0E8]/70 border-[#E6E0D6] text-[#57534E]'
-                              }`}
-                              style={
-                                colorDef
-                                  ? {
-                                      color: colorDef.swatchHex,
-                                      borderColor: colorDef.borderHex,
-                                    }
-                                  : undefined
+                              className="w-2.5 h-2.5 rounded-[2px] shrink-0"
+                              style={{ backgroundColor: colorDef.swatchHex }}
+                              title={
+                                colorLabels[colorDef.id] ||
+                                colorDef.defaultLabel
                               }
-                            >
-                              <ItemIcon className="w-4 h-4" />
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Layer 2: Clear Headline */}
+                      <h3 className="text-[16px] sm:text-[17px] font-serif font-semibold text-[#1C1917] leading-snug">
+                        <RedSheetText
+                          text={ev.title}
+                          keyTerms={keyTerms}
+                          enabled={redSheetMode}
+                          scopeKey={`${ev.id}-title`}
+                          revealedKeys={revealedTermKeys}
+                          onToggleTerm={onToggleRevealTerm}
+                        />
+                      </h3>
+
+                      {/* Layer 3: ONE High-Signal Takeaway (Structured Strip OR Concise 1-2 line Gist) */}
+                      {ev.war && (
+                        <WarMatchupBlock
+                          war={ev.war}
+                          scopePrefix={ev.id}
+                          keyTerms={keyTerms}
+                          redSheetMode={redSheetMode}
+                          revealedTermKeys={revealedTermKeys}
+                          onToggleRevealTerm={onToggleRevealTerm}
+                        />
+                      )}
+                      {!ev.war && ev.alliance && (
+                        <AllianceBlock
+                          alliance={ev.alliance}
+                          scopePrefix={ev.id}
+                          keyTerms={keyTerms}
+                          redSheetMode={redSheetMode}
+                          revealedTermKeys={revealedTermKeys}
+                          onToggleRevealTerm={onToggleRevealTerm}
+                        />
+                      )}
+                      {!ev.war && !ev.alliance && ev.treaty && (
+                        <TreatyBlock
+                          treaty={ev.treaty}
+                          scopePrefix={ev.id}
+                          keyTerms={keyTerms}
+                          redSheetMode={redSheetMode}
+                          revealedTermKeys={revealedTermKeys}
+                          onToggleRevealTerm={onToggleRevealTerm}
+                        />
+                      )}
+                      {!ev.war &&
+                        !ev.alliance &&
+                        !ev.treaty &&
+                        ev.conference && (
+                          <ConferenceBlock
+                            conference={ev.conference}
+                            scopePrefix={ev.id}
+                            keyTerms={keyTerms}
+                            redSheetMode={redSheetMode}
+                            revealedTermKeys={revealedTermKeys}
+                            onToggleRevealTerm={onToggleRevealTerm}
+                          />
+                        )}
+
+                      {(!hasStructuredSummary || isStepsExpanded) &&
+                        ev.description && (
+                          <p
+                            className={`mt-1.5 text-[13.5px] sm:text-sm text-[#57534E] leading-relaxed ${
+                              isStepsExpanded || cramMode ? '' : 'line-clamp-2'
+                            }`}
+                          >
+                            <RedSheetText
+                              text={ev.description}
+                              keyTerms={keyTerms}
+                              enabled={redSheetMode}
+                              scopeKey={`${ev.id}-desc`}
+                              revealedKeys={revealedTermKeys}
+                              onToggleTerm={onToggleRevealTerm}
+                            />
+                          </p>
+                        )}
+
+                      {/* Layer 4: Progressive Disclosure Flow Toggle (Collapsed by default so screen stays calm!) */}
+                      {flowSteps.length >= 2 && (
+                        <div className="mt-2.5 pt-2 border-t border-[#F0EAE0]">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleEventFlow(ev.id);
+                            }}
+                            aria-expanded={isStepsExpanded}
+                            data-testid={`flow-toggle-${ev.id}`}
+                            className="inline-flex items-center gap-1.5 min-h-[32px] sm:min-h-[26px] text-xs font-medium text-[#78716C] hover:text-[#1C1917] transition-colors text-left"
+                          >
+                            {isStepsExpanded ? (
+                              <ChevronDown
+                                className="w-3.5 h-3.5 text-[#9A3412] shrink-0"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronRight
+                                className="w-3.5 h-3.5 text-[#9A3412] shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="text-[#44403C]">
+                              {isStepsExpanded
+                                ? '流れを閉じる'
+                                : `流れを見る（${flowSteps.length}ステップ）`}
                             </span>
+                            {!isStepsExpanded && flowKindChain.length >= 2 && (
+                              <span className="hidden sm:inline text-[11px] text-[#78716C] ml-1">
+                                {flowKindChain
+                                  .map((k) => NOTATION_META[k].label)
+                                  .join(' → ')}
+                              </span>
+                            )}
+                          </button>
 
-                            <div className="flex-1 min-w-0">
-                              {/* Mobile Kicker Row: Date + Inline Icon + Importance/Related/Color */}
-                              <div className="sm:hidden flex items-center justify-between gap-2 mb-1">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <ItemIcon
-                                    className={`w-3.5 h-3.5 shrink-0 ${
-                                      isRelated && !colorDef
-                                        ? 'text-[#1D4ED8]'
-                                        : ev.importance === 3
-                                          ? 'text-[#9A3412]'
-                                          : 'text-[#78716C]'
-                                    }`}
-                                    style={
-                                      colorDef ? { color: colorDef.swatchHex } : undefined
-                                    }
-                                    aria-hidden="true"
-                                  />
-                                  <span
-                                    className={`text-xs font-mono tabular-nums truncate ${
-                                      isSelected
-                                        ? 'font-bold text-[#1C1917]'
-                                        : isRelated
-                                          ? 'font-semibold text-[#1D4ED8]'
-                                          : 'font-semibold text-[#9A3412]'
-                                    }`}
+                          {isStepsExpanded && (
+                            <ol
+                              aria-label="出来事の流れ"
+                              data-testid={`flow-steps-${ev.id}`}
+                              className="mt-2 space-y-2 pl-1"
+                            >
+                              {flowSteps.map((step, stepIdx) => {
+                                const stepKind = resolveStepNotationKind(step);
+                                return (
+                                  <li
+                                    key={`${ev.id}-step-${stepIdx}`}
+                                    className="flex items-start gap-2 text-[13px] leading-snug"
                                   >
-                                    {ev.date}
-                                  </span>
-                                  {ev.date_precision === 'unknown' && (
-                                    <span className="text-[11px] text-[#78716C]">
-                                      · 不明
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="flex items-center gap-1.5 text-[11px] shrink-0">
-                                  {isRelated && (
-                                    <span className="font-semibold text-[#1D4ED8]">
-                                      {relatedLabel}
-                                    </span>
-                                  )}
-                                  {ev.importance === 3 && (
-                                    <Star
-                                      className="w-3.5 h-3.5 fill-[#9A3412] text-[#9A3412]"
-                                      aria-label="最重要"
-                                    />
-                                  )}
-                                  {colorDef && (
-                                    <span className="inline-flex items-center gap-1 text-[#44403C]">
-                                      <span
-                                        className="w-2 h-2 rounded-[2px] shrink-0"
-                                        style={{ backgroundColor: colorDef.swatchHex }}
-                                        aria-hidden="true"
-                                      />
-                                      <span className="truncate max-w-[72px]">
-                                        {colorLabels[colorDef.id] || colorDef.defaultLabel}
-                                      </span>
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              {/* Title Row (Desktop includes metadata on right) */}
-                              <div className="flex flex-wrap items-baseline justify-between gap-2 mb-1">
-                                <h3 className="text-[16px] sm:text-lg font-serif font-semibold text-[#1C1917] leading-snug">
-                                  {ev.title}
-                                </h3>
-
-                                <div className="hidden sm:flex items-center gap-2 text-[11px] shrink-0">
-                                  {isRelated && (
-                                    <span className="font-semibold text-[#1D4ED8]">
-                                      {relatedDesktopLabel}
-                                    </span>
-                                  )}
-                                  {isRelated &&
-                                    (ev.importance === 3 || colorDef) && (
-                                      <span
-                                        className="text-[#A8A29E]"
-                                        aria-hidden="true"
-                                      >
-                                        ·
-                                      </span>
-                                    )}
-                                  {ev.importance === 3 && (
                                     <span
-                                      title="最重要"
-                                      aria-label="最重要"
-                                      className="inline-flex items-center text-[#9A3412]"
-                                    >
-                                      <Star
-                                        className="w-3.5 h-3.5 fill-[#9A3412]"
-                                        aria-hidden="true"
-                                      />
-                                    </span>
-                                  )}
-                                  {ev.importance === 3 && colorDef && (
-                                    <span
-                                      className="text-[#A8A29E]"
+                                      className="font-mono tabular-nums text-[11px] font-semibold text-[#9A3412] w-4 shrink-0 pt-0.5"
                                       aria-hidden="true"
                                     >
-                                      ·
+                                      {stepIdx + 1}.
                                     </span>
-                                  )}
-                                  {colorDef && (
-                                    <span className="inline-flex items-center gap-1.5 font-medium text-[#1C1917]">
-                                      <span
-                                        className="w-2 h-2 rounded-[2px] shrink-0"
-                                        style={{
-                                          backgroundColor: colorDef.swatchHex,
-                                        }}
-                                        aria-hidden="true"
-                                      />
-                                      {colorLabels[colorDef.id] ||
-                                        colorDef.defaultLabel}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              {/* Concise 2-line Description */}
-                              {ev.description && (
-                                <p className="text-[13.5px] sm:text-sm text-[#44403C] leading-relaxed line-clamp-2">
-                                  {ev.description}
-                                </p>
-                              )}
-
-                              {/* People Row */}
-                              {ev.people.length > 0 && (
-                                <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#57534E]">
-                                  {ev.people.slice(0, 3).map((person) => (
-                                    <span
-                                      key={person}
-                                      className="inline-flex items-center gap-1"
-                                    >
-                                      {personProfiles[person]?.photoUrl && (
-                                        <PersonAvatar
-                                          name={person}
-                                          photoUrl={
-                                            personProfiles[person]?.photoUrl
-                                          }
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                                        <span className="font-mono tabular-nums text-[11px] text-[#78716C] shrink-0">
+                                          {step.date}
+                                        </span>
+                                        <NotationStamp
+                                          kind={stepKind}
                                           size="xs"
                                         />
+                                        <span className="font-medium text-[#1C1917]">
+                                          <RedSheetText
+                                            text={step.title}
+                                            keyTerms={keyTerms}
+                                            enabled={redSheetMode}
+                                            scopeKey={`${ev.id}-step-title-${stepIdx}`}
+                                            revealedKeys={revealedTermKeys}
+                                            onToggleTerm={onToggleRevealTerm}
+                                          />
+                                        </span>
+                                      </div>
+
+                                      {step.war && (
+                                        <WarMatchupBlock
+                                          war={step.war}
+                                          scopePrefix={`${ev.id}-s${stepIdx}`}
+                                          compact
+                                          keyTerms={keyTerms}
+                                          redSheetMode={redSheetMode}
+                                          revealedTermKeys={revealedTermKeys}
+                                          onToggleRevealTerm={
+                                            onToggleRevealTerm
+                                          }
+                                        />
                                       )}
-                                      <span>{person}</span>
-                                    </span>
-                                  ))}
-                                  {ev.people.length > 3 && (
-                                    <span className="text-[#78716C]">
-                                      他{ev.people.length - 3}名
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })()}
+                                      {!step.war && step.alliance && (
+                                        <AllianceBlock
+                                          alliance={step.alliance}
+                                          scopePrefix={`${ev.id}-s${stepIdx}`}
+                                          compact
+                                          keyTerms={keyTerms}
+                                          redSheetMode={redSheetMode}
+                                          revealedTermKeys={revealedTermKeys}
+                                          onToggleRevealTerm={
+                                            onToggleRevealTerm
+                                          }
+                                        />
+                                      )}
+                                      {!step.war &&
+                                        !step.alliance &&
+                                        step.treaty && (
+                                          <TreatyBlock
+                                            treaty={step.treaty}
+                                            scopePrefix={`${ev.id}-s${stepIdx}`}
+                                            compact
+                                            keyTerms={keyTerms}
+                                            redSheetMode={redSheetMode}
+                                            revealedTermKeys={revealedTermKeys}
+                                            onToggleRevealTerm={
+                                              onToggleRevealTerm
+                                            }
+                                          />
+                                        )}
+                                      {!step.war &&
+                                        !step.alliance &&
+                                        !step.treaty &&
+                                        step.conference && (
+                                          <ConferenceBlock
+                                            conference={step.conference}
+                                            scopePrefix={`${ev.id}-s${stepIdx}`}
+                                            compact
+                                            keyTerms={keyTerms}
+                                            redSheetMode={redSheetMode}
+                                            revealedTermKeys={revealedTermKeys}
+                                            onToggleRevealTerm={
+                                              onToggleRevealTerm
+                                            }
+                                          />
+                                        )}
+                                    </div>
+                                  </li>
+                                );
+                              })}
+                            </ol>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -593,6 +831,81 @@ export function TimelineView({
           </section>
         );
       })}
+
+      {/* Print-to-Print Progression Footer */}
+      {activePrintUnit && (prevPrintUnit || nextPrintUnit || onJumpToFlashcardsUnit) && (
+        <footer
+          data-testid="print-progression-footer"
+          className="pt-5 border-t border-[#E6E0D6] space-y-3"
+        >
+          {onJumpToFlashcardsUnit && (
+            <button
+              type="button"
+              onClick={() => onJumpToFlashcardsUnit(activePrintUnit)}
+              className="w-full min-h-[46px] px-4 py-2.5 rounded-xl sm:rounded-lg bg-[#9A3412] text-[#FBF9F5] hover:bg-[#7C2D12] transition-colors flex items-center justify-center gap-2 text-sm font-semibold"
+            >
+              <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                「{activePrintMeta?.shortTitle ?? activePrintUnit}
+                」の一問一答で定着チェック
+              </span>
+              <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+            </button>
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={!prevPrintUnit}
+              onClick={() => {
+                if (!prevPrintUnit) return;
+                onSelectPrintUnit(prevPrintUnit);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              data-testid="prev-print-btn"
+              className="min-h-[48px] px-3.5 py-2.5 rounded-xl sm:rounded-lg bg-white border border-[#D6CEBE] hover:border-[#1C1917] disabled:opacity-35 disabled:pointer-events-none text-left flex items-center gap-2 transition-colors"
+            >
+              <ArrowLeft
+                className="w-4 h-4 text-[#57534E] shrink-0"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <div className="text-[10px] text-[#78716C]">前のプリント</div>
+                <div className="text-xs font-medium text-[#1C1917] truncate">
+                  {prevPrintMeta
+                    ? `${prevPrintMeta.number ? `${prevPrintMeta.number}. ` : ''}${prevPrintMeta.shortTitle}`
+                    : 'なし'}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={!nextPrintUnit}
+              onClick={() => {
+                if (!nextPrintUnit) return;
+                onSelectPrintUnit(nextPrintUnit);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              data-testid="next-print-btn"
+              className="min-h-[48px] px-3.5 py-2.5 rounded-xl sm:rounded-lg bg-white border border-[#D6CEBE] hover:border-[#1C1917] disabled:opacity-35 disabled:pointer-events-none text-right flex items-center justify-end gap-2 transition-colors"
+            >
+              <div className="min-w-0">
+                <div className="text-[10px] text-[#78716C]">次のプリント</div>
+                <div className="text-xs font-medium text-[#1C1917] truncate">
+                  {nextPrintMeta
+                    ? `${nextPrintMeta.number ? `${nextPrintMeta.number}. ` : ''}${nextPrintMeta.shortTitle}`
+                    : '最後のプリント'}
+                </div>
+              </div>
+              <ArrowRight
+                className="w-4 h-4 text-[#57534E] shrink-0"
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        </footer>
+      )}
     </div>
   );
 }

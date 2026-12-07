@@ -1,15 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowUp, Eye, EyeOff, X } from 'lucide-react';
 import { ColorEditModal } from './components/ColorEditModal';
 import { EventDetailPanel } from './components/EventDetailPanel';
-import { EventImageLightbox, EventImageModal } from './components/EventImageModal';
-import { FilterToolbar } from './components/FilterToolbar';
+import {
+  EventImageLightbox,
+  EventImageModal,
+} from './components/EventImageModal';
+import { ExamMasteryCenter } from './components/ExamMasteryCenter';
+import { ExamTrickyFocusPanel } from './components/ExamTrickyFocusPanel';
+import {
+  FilterToolbar,
+  type PrintUnitSummary,
+} from './components/FilterToolbar';
 import { FlashcardWorkspace } from './components/flashcards/FlashcardWorkspace';
 import { Header } from './components/Header';
 import { ImportModal } from './components/ImportModal';
 import { PeopleDirectoryView } from './components/PeopleDirectoryView';
 import { PersonPhotoModal } from './components/PersonPhotoModal';
 import { PlaceTimelineView } from './components/PlaceTimelineView';
+import { PrintBoardView } from './components/PrintBoardView';
 import { TimelineView } from './components/TimelineView';
+import type { ExamTrickyTopic } from './data/examTrickyTopics';
+import {
+  PRINT_RELATION_PRESETS,
+  resolvePresetUnits,
+} from './data/printRelations';
 import {
   DEFAULT_TIMELINE_VERSION,
   resolveInitialTimelineState,
@@ -35,15 +50,24 @@ import {
   type TimelineGroupMode,
   type ViewMode,
 } from './types/timeline';
+import type { Flashcard } from './types/flashcards';
 import {
   addEventImage,
   removeEventImage,
   updateEventImage,
 } from './utils/eventImages';
 import {
+  findMatchingTimelineEvent,
+  STORAGE_KEY_QUIZ_HISTORY,
+  STORAGE_KEY_REVIEWED_UNITS,
+  type QuizSessionRecord,
+} from './utils/flashcardTimelineMatch';
+import {
   autoAssignColorsByCategory,
   autoAssignColorsByImportance,
   countEventsByColor,
+  extractAvailableUnits,
+  extractEventUnit,
   extractPeopleDirectory,
   filterEvents,
   mergeHistoricalDatabases,
@@ -64,10 +88,12 @@ const STORAGE_KEY_WIKI_CHECKED = 'history_timeline_archive_wiki_checked_v1';
 const STORAGE_KEY_EVENT_IMAGES = 'history_timeline_archive_event_images_v1';
 const STORAGE_KEY_DEFAULT_VERSION =
   'history_timeline_archive_default_version_v1';
+const STORAGE_KEY_ACTIVE_UNIT = 'history_timeline_archive_active_unit_v1';
 
 const DEFAULT_FILTERS: TimelineFilters = {
   search: '',
   category: 'all',
+  unit: 'all',
   importance: 'all',
   certainty: 'all',
   place: 'all',
@@ -94,7 +120,6 @@ function loadInitialState() {
       savedDefaultVersion: localStorage.getItem(STORAGE_KEY_DEFAULT_VERSION),
     });
   } catch {
-    // Fallback to default dataset if localStorage is unavailable
     return {
       db: SAMPLE_DATASETS[0].data,
       title: SAMPLE_DATASETS[0].name,
@@ -118,8 +143,61 @@ export default function App() {
   const [database, setDatabase] = useState<HistoricalDatabase>(initial.db);
   const [datasetTitle, setDatasetTitle] = useState<string>(initial.title);
   const [activeView, setActiveView] = useState<ViewMode>('timeline');
-  const [groupMode, setGroupMode] = useState<TimelineGroupMode>('era');
-  const [filters, setFilters] = useState<TimelineFilters>(DEFAULT_FILTERS);
+  const [groupMode, setGroupMode] = useState<TimelineGroupMode>('unit');
+  const [filters, setFilters] = useState<TimelineFilters>(() => {
+    const units = extractAvailableUnits(initial.db.events);
+    if (units.length === 0) return DEFAULT_FILTERS;
+    try {
+      const savedUnit = localStorage.getItem(STORAGE_KEY_ACTIVE_UNIT);
+      if (savedUnit === 'all' || (savedUnit && units.includes(savedUnit))) {
+        return { ...DEFAULT_FILTERS, unit: savedUnit };
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return { ...DEFAULT_FILTERS, unit: units[0] };
+  });
+  const [redSheetMode, setRedSheetMode] = useState(false);
+  const [cramMode, setCramMode] = useState(false);
+  const [expandAllFlows, setExpandAllFlows] = useState(false);
+  const [desktopTimelineLayout, setDesktopTimelineLayout] = useState<
+    'board' | 'single'
+  >('board');
+  const [boardUnits, setBoardUnits] = useState<string[]>(() => {
+    const units = extractAvailableUnits(initial.db.events);
+    if (units.length === 0) return [];
+    const defaultPreset = resolvePresetUnits(PRINT_RELATION_PRESETS[0], units);
+    return defaultPreset.length >= 2 ? defaultPreset : units.slice(0, 3);
+  });
+  const [isBoardDetailOpen, setIsBoardDetailOpen] = useState(false);
+  const [revealedTermKeys, setRevealedTermKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [activeTrickyTopic, setActiveTrickyTopic] =
+    useState<ExamTrickyTopic | null>(null);
+  const [isTrickyModalOpen, setIsTrickyModalOpen] = useState(false);
+  const [pendingFlashcardUnit, setPendingFlashcardUnit] = useState<{
+    unit: string;
+    nonce: number;
+  } | null>(null);
+  const [reviewedUnits, setReviewedUnits] = useState<Set<string>>(() => {
+    const saved = loadJsonFromStorage<string[]>(STORAGE_KEY_REVIEWED_UNITS, []);
+    return new Set(Array.isArray(saved) ? saved : []);
+  });
+  const [quizHistory, setQuizHistory] = useState<QuizSessionRecord[]>(() => {
+    const saved = loadJsonFromStorage<QuizSessionRecord[]>(
+      STORAGE_KEY_QUIZ_HISTORY,
+      []
+    );
+    return Array.isArray(saved) ? saved : [];
+  });
+  const [returnBanner, setReturnBanner] = useState<{
+    from: 'flashcards' | 'mastery';
+    label: string;
+    contextNote?: string;
+  } | null>(null);
+  const [showMobileQuickDock, setShowMobileQuickDock] = useState(false);
+
   const [personProfiles, setPersonProfiles] = useState<PersonProfilesMap>(() =>
     loadJsonFromStorage<PersonProfilesMap>(STORAGE_KEY_PEOPLE, {})
   );
@@ -147,6 +225,9 @@ export default function App() {
   });
 
   const [selectedEventId, setSelectedEventId] = useState<string | null>(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      return null;
+    }
     const sorted = sortEventsChronologically(initial.db.events, 'asc');
     return sorted[0]?.id ?? null;
   });
@@ -168,15 +249,25 @@ export default function App() {
   const [isFetchingWiki, setIsFetchingWiki] = useState(false);
 
   useEffect(() => {
-    if (!isPlacesDetailOpen) return;
+    const handleScroll = () => {
+      setShowMobileQuickDock(window.scrollY > 220);
+    };
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  useEffect(() => {
+    if (!isPlacesDetailOpen && !isBoardDetailOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsPlacesDetailOpen(false);
+        setIsBoardDetailOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPlacesDetailOpen]);
+  }, [isPlacesDetailOpen, isBoardDetailOpen]);
 
   const wikiCheckedRef = useRef<Set<string>>(
     new Set(loadJsonFromStorage<string[]>(STORAGE_KEY_WIKI_CHECKED, []))
@@ -197,6 +288,14 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [database, datasetTitle]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_ACTIVE_UNIT, filters.unit);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [filters.unit]);
 
   useEffect(() => {
     try {
@@ -236,38 +335,56 @@ export default function App() {
     }
   }, [colorLabels]);
 
-  const runWikipediaFetch = useCallback(
-    async (targetNames: string[]) => {
-      if (targetNames.length === 0) return;
-      setIsFetchingWiki(true);
-      try {
-        const { portraits, completed } = await fetchWikipediaPortraitsBatch(
-          targetNames
-        );
-        if (completed) {
-          for (const name of targetNames) {
-            wikiCheckedRef.current.add(name);
-          }
-          try {
-            localStorage.setItem(
-              STORAGE_KEY_WIKI_CHECKED,
-              JSON.stringify(Array.from(wikiCheckedRef.current))
-            );
-          } catch {
-            // Ignore storage quota errors
-          }
-        }
-        if (Object.keys(portraits).length > 0) {
-          setPersonProfiles((prev) => mergeWikipediaPortraits(prev, portraits));
-        }
-      } finally {
-        setIsFetchingWiki(false);
-      }
-    },
-    []
-  );
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_REVIEWED_UNITS,
+        JSON.stringify(Array.from(reviewedUnits))
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [reviewedUnits]);
 
-  // Automatically fetch Wikipedia portraits for newly appearing people who don't have photos yet
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_QUIZ_HISTORY,
+        JSON.stringify(quizHistory)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [quizHistory]);
+
+  const runWikipediaFetch = useCallback(async (targetNames: string[]) => {
+    if (targetNames.length === 0) return;
+    setIsFetchingWiki(true);
+    try {
+      const { portraits, completed } = await fetchWikipediaPortraitsBatch(
+        targetNames
+      );
+      if (completed) {
+        for (const name of targetNames) {
+          wikiCheckedRef.current.add(name);
+        }
+        try {
+          localStorage.setItem(
+            STORAGE_KEY_WIKI_CHECKED,
+            JSON.stringify(Array.from(wikiCheckedRef.current))
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      if (Object.keys(portraits).length > 0) {
+        setPersonProfiles((prev) => mergeWikipediaPortraits(prev, portraits));
+      }
+    } finally {
+      setIsFetchingWiki(false);
+    }
+  }, []);
+
   useEffect(() => {
     const people = extractPeopleDirectory(database.events);
     const missingUnchecked = people
@@ -293,14 +410,29 @@ export default function App() {
     }
   };
 
+  const effectiveFilters = useMemo<TimelineFilters>(() => {
+    const isSearching = filters.search.trim() !== '';
+    return {
+      ...filters,
+      unit: isSearching ? 'all' : filters.unit,
+      importance: cramMode ? 3 : filters.importance,
+    };
+  }, [filters, cramMode]);
+
+  const baseEventsForFiltering = useMemo(() => {
+    if (!activeTrickyTopic) return database.events;
+    const idSet = new Set(activeTrickyTopic.eventIds);
+    return database.events.filter((ev) => idSet.has(ev.id));
+  }, [database.events, activeTrickyTopic]);
+
   const eventsBeforeColorFilter = useMemo(
     () =>
       filterEvents(
-        database.events,
-        { ...filters, color: 'all' },
+        baseEventsForFiltering,
+        { ...effectiveFilters, color: 'all' },
         eventColors
       ),
-    [database.events, filters, eventColors]
+    [baseEventsForFiltering, effectiveFilters, eventColors]
   );
 
   const colorCounts = useMemo(
@@ -309,9 +441,53 @@ export default function App() {
   );
 
   const filteredEvents = useMemo(
-    () => filterEvents(database.events, filters, eventColors),
-    [database.events, filters, eventColors]
+    () => filterEvents(baseEventsForFiltering, effectiveFilters, eventColors),
+    [baseEventsForFiltering, effectiveFilters, eventColors]
   );
+
+  // For the multi-print board, apply all filters EXCEPT single-unit filter so all board columns receive their filtered events
+  const boardFilteredEvents = useMemo(
+    () =>
+      filterEvents(
+        database.events,
+        { ...effectiveFilters, unit: 'all' },
+        eventColors
+      ),
+    [database.events, effectiveFilters, eventColors]
+  );
+
+  // Keep desktop selection aligned with current filtered results so filtered cards never dim unexpectedly
+  useEffect(() => {
+    if (!selectedEventId) return;
+    if (
+      activeView === 'timeline' &&
+      desktopTimelineLayout === 'board' &&
+      filters.search.trim() === '' &&
+      !activeTrickyTopic
+    ) {
+      const stillOnBoard = boardFilteredEvents.some(
+        (ev) => ev.id === selectedEventId
+      );
+      if (!stillOnBoard) {
+        setIsBoardDetailOpen(false);
+      }
+      return;
+    }
+    const stillVisible = filteredEvents.some((ev) => ev.id === selectedEventId);
+    if (!stillVisible) {
+      const isDesktop =
+        typeof window !== 'undefined' && window.innerWidth >= 1024;
+      setSelectedEventId(isDesktop ? filteredEvents[0]?.id ?? null : null);
+    }
+  }, [
+    filteredEvents,
+    boardFilteredEvents,
+    selectedEventId,
+    activeView,
+    desktopTimelineLayout,
+    filters.search,
+    activeTrickyTopic,
+  ]);
 
   const availableCategories = useMemo(() => {
     const present = new Set<EventCategory>();
@@ -323,6 +499,69 @@ export default function App() {
     return ALL_CATEGORIES.filter((c) => present.has(c));
   }, [database.events]);
 
+  const availableUnits = useMemo(
+    () => extractAvailableUnits(database.events),
+    [database.events]
+  );
+
+  const unitSummaries = useMemo<PrintUnitSummary[]>(() => {
+    const sortedAll = sortEventsChronologically(database.events, 'asc');
+    return availableUnits.map((unitLabel) => {
+      const matching = sortedAll.filter(
+        (ev) => extractEventUnit(ev) === unitLabel
+      );
+      let minYear = Number.POSITIVE_INFINITY;
+      let maxYear = Number.NEGATIVE_INFINITY;
+      for (const ev of matching) {
+        const matches = ev.date.match(/\d{3,4}/g);
+        if (!matches) continue;
+        for (const m of matches) {
+          const y = Number.parseInt(m, 10);
+          if (y >= 100 && y <= 2100) {
+            if (y < minYear) minYear = y;
+            if (y > maxYear) maxYear = y;
+          }
+        }
+      }
+      const firstDate = matching[0]?.date ?? '';
+      const lastDate = matching[matching.length - 1]?.date ?? '';
+      let dateRange = '';
+      if (firstDate.includes('世紀') && Number.isFinite(maxYear)) {
+        dateRange = `${firstDate}〜${maxYear}`;
+      } else if (Number.isFinite(minYear) && Number.isFinite(maxYear)) {
+        dateRange = minYear === maxYear ? `${minYear}` : `${minYear}〜${maxYear}`;
+      } else if (firstDate) {
+        dateRange =
+          !lastDate || firstDate === lastDate
+            ? firstDate
+            : `${firstDate}〜${lastDate}`;
+      }
+      return {
+        unitLabel,
+        count: matching.length,
+        dateRange,
+      };
+    });
+  }, [database.events, availableUnits]);
+
+  const activePrintUnit =
+    !activeTrickyTopic &&
+    filters.search.trim() === '' &&
+    filters.unit !== 'all' &&
+    availableUnits.includes(filters.unit)
+      ? filters.unit
+      : null;
+
+  const activePrintIndex = activePrintUnit
+    ? availableUnits.indexOf(activePrintUnit)
+    : -1;
+  const prevPrintUnit =
+    activePrintIndex > 0 ? availableUnits[activePrintIndex - 1] : null;
+  const nextPrintUnit =
+    activePrintIndex >= 0 && activePrintIndex < availableUnits.length - 1
+      ? availableUnits[activePrintIndex + 1]
+      : null;
+
   const selectedEvent = useMemo(
     () =>
       selectedEventId
@@ -331,12 +570,185 @@ export default function App() {
     [database.events, selectedEventId]
   );
 
+  const selectedEventIndex = useMemo(() => {
+    if (!selectedEvent) return -1;
+    return filteredEvents.findIndex((e) => e.id === selectedEvent.id);
+  }, [filteredEvents, selectedEvent]);
+
+  const prevEvent =
+    selectedEventIndex > 0 ? filteredEvents[selectedEventIndex - 1] : null;
+  const nextEvent =
+    selectedEventIndex >= 0 && selectedEventIndex < filteredEvents.length - 1
+      ? filteredEvents[selectedEventIndex + 1]
+      : null;
+
+  const handleToggleRedSheetMode = useCallback(() => {
+    setRedSheetMode((prev) => {
+      if (prev) {
+        setRevealedTermKeys(new Set());
+      }
+      return !prev;
+    });
+  }, []);
+
+  const handleToggleRevealTerm = useCallback((termKey: string) => {
+    setRevealedTermKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(termKey)) {
+        next.delete(termKey);
+      } else {
+        next.add(termKey);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleResetRevealedTerms = useCallback(() => {
+    setRevealedTermKeys(new Set());
+  }, []);
+
+  const handleToggleCramMode = useCallback(() => {
+    setCramMode((prev) => !prev);
+  }, []);
+
+  const handleFocusTrickyTopic = useCallback((topic: ExamTrickyTopic) => {
+    setActiveTrickyTopic(topic);
+    setFilters(DEFAULT_FILTERS);
+    setCramMode(false);
+    setActiveView('timeline');
+    if (topic.eventIds[0]) {
+      setSelectedEventId(topic.eventIds[0]);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleJumpToFlashcardsUnit = useCallback((unit: string) => {
+    setPendingFlashcardUnit({ unit, nonce: Date.now() });
+    setReturnBanner(null);
+    setIsMobileDetailOpen(false);
+    setIsPlacesDetailOpen(false);
+    setIsBoardDetailOpen(false);
+    setActiveView('flashcards');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleToggleUnitReviewed = useCallback((unitLabel: string) => {
+    setReviewedUnits((prev) => {
+      const next = new Set(prev);
+      if (next.has(unitLabel)) {
+        next.delete(unitLabel);
+      } else {
+        next.add(unitLabel);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleRecordQuizSession = useCallback((record: QuizSessionRecord) => {
+    setQuizHistory((prev) => [record, ...prev].slice(0, 30));
+  }, []);
+
+  const handleJumpToTimelinePrintFromMastery = useCallback(
+    (unitLabel: string) => {
+      setActiveTrickyTopic(null);
+      setCramMode(false);
+      setFilters((prev) => ({
+        ...DEFAULT_FILTERS,
+        sortOrder: prev.sortOrder,
+        unit: unitLabel,
+      }));
+      setDesktopTimelineLayout('single');
+      setIsBoardDetailOpen(false);
+      setIsMobileDetailOpen(false);
+      setReturnBanner({
+        from: 'mastery',
+        label: 'テスト対策へ戻る',
+        contextNote: unitLabel,
+      });
+      setActiveView('timeline');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
+
+  const handleJumpToTimelineEvent = useCallback(
+    (
+      eventId: string,
+      from: 'flashcards' | 'mastery',
+      contextNote?: string
+    ) => {
+      const target = database.events.find((e) => e.id === eventId);
+      const targetUnit = target ? extractEventUnit(target) : null;
+      setActiveTrickyTopic(null);
+      setCramMode(false);
+      if (targetUnit) {
+        setFilters((prev) => ({
+          ...DEFAULT_FILTERS,
+          sortOrder: prev.sortOrder,
+          unit: targetUnit,
+        }));
+      }
+      setDesktopTimelineLayout('single');
+      setSelectedEventId(eventId);
+      setIsBoardDetailOpen(false);
+      setIsMobileDetailOpen(true);
+      setReturnBanner({
+        from,
+        label: from === 'flashcards' ? '一問一答へ戻る' : 'テスト対策へ戻る',
+        contextNote: contextNote ?? target?.title,
+      });
+      setActiveView('timeline');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [database.events]
+  );
+
+  const handleInspectFlashcardInTimeline = useCallback(
+    (card: Flashcard) => {
+      const matched = findMatchingTimelineEvent(card, database.events);
+      if (matched) {
+        handleJumpToTimelineEvent(
+          matched.id,
+          'flashcards',
+          `一問一答 No.${card.number}「${card.back}」`
+        );
+        return;
+      }
+      const numMatch = card.unit.match(/^(\d+)\./)?.[1];
+      const fallbackUnit =
+        availableUnits.find((u) => u === card.unit) ??
+        (numMatch
+          ? availableUnits.find((u) => u.match(/^(\d+)\./)?.[1] === numMatch)
+          : undefined);
+      setActiveTrickyTopic(null);
+      setCramMode(false);
+      if (fallbackUnit) {
+        setFilters((prev) => ({
+          ...DEFAULT_FILTERS,
+          sortOrder: prev.sortOrder,
+          unit: fallbackUnit,
+        }));
+      }
+      setDesktopTimelineLayout('single');
+      setIsBoardDetailOpen(false);
+      setReturnBanner({
+        from: 'flashcards',
+        label: '一問一答へ戻る',
+        contextNote: `一問一答 No.${card.number}「${card.back}」`,
+      });
+      setActiveView('timeline');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [database.events, availableUnits, handleJumpToTimelineEvent]
+  );
+
   const handleSelectEvent = (eventId: string) => {
     const nextId = toggleSelectedEventId(selectedEventId, eventId);
     setSelectedEventId(nextId);
     if (nextId === null) {
       setIsPlacesDetailOpen(false);
       setIsMobileDetailOpen(false);
+      setIsBoardDetailOpen(false);
       return;
     }
     if (activeView === 'places') {
@@ -346,22 +758,61 @@ export default function App() {
     }
   };
 
+  const handleSelectBoardEvent = (eventId: string) => {
+    setSelectedEventId(eventId);
+    setIsBoardDetailOpen(true);
+  };
+
+  const handleFocusSinglePrintFromBoard = (unitLabel: string) => {
+    setActiveTrickyTopic(null);
+    setFilters((prev) => ({ ...prev, unit: unitLabel, search: '' }));
+    setDesktopTimelineLayout('single');
+    setIsBoardDetailOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleChangeView = (nextView: ViewMode) => {
     setActiveView(nextView);
+    setReturnBanner(null);
     if (nextView !== 'places') {
       setIsPlacesDetailOpen(false);
     }
+    if (nextView !== 'timeline') {
+      setIsBoardDetailOpen(false);
+    }
+    window.scrollTo({ top: 0 });
   };
 
   const handleJumpToEventFromPeople = (eventId: string) => {
+    const target = database.events.find((e) => e.id === eventId);
+    const targetUnit = target ? extractEventUnit(target) : null;
+    if (targetUnit) {
+      setActiveTrickyTopic(null);
+      setFilters((prev) => ({ ...prev, unit: targetUnit, search: '' }));
+      setDesktopTimelineLayout('single');
+    }
     setSelectedEventId(eventId);
     setActiveView('timeline');
     setIsMobileDetailOpen(true);
   };
 
   const handleResetFilters = () => {
-    setFilters(DEFAULT_FILTERS);
+    setFilters((prev) => ({
+      ...DEFAULT_FILTERS,
+      unit: prev.unit,
+    }));
+    setCramMode(false);
+    setActiveTrickyTopic(null);
   };
+
+  const handleSelectPrintUnit = useCallback((unit: string) => {
+    setActiveTrickyTopic(null);
+    setFilters((prev) => ({
+      ...prev,
+      unit,
+      search: '',
+    }));
+  }, []);
 
   const handleAssignColor = (eventId: string, colorId: ColorId) => {
     setEventColors((prev) => {
@@ -401,7 +852,9 @@ export default function App() {
     }
   };
 
-  const handleApplyLabelPreset = (preset: 'category' | 'study' | 'importance') => {
+  const handleApplyLabelPreset = (
+    preset: 'category' | 'study' | 'importance'
+  ) => {
     if (preset === 'category') {
       setColorLabels(DEFAULT_COLOR_LABELS);
     } else if (preset === 'importance') {
@@ -466,11 +919,26 @@ export default function App() {
     if (title) {
       setDatasetTitle(mode === 'merge' ? `${datasetTitle} + ${title}` : title);
     }
-    setFilters(DEFAULT_FILTERS);
+    const nextUnits = extractAvailableUnits(nextDb.events);
+    setFilters({
+      ...DEFAULT_FILTERS,
+      unit: nextUnits[0] ?? 'all',
+    });
+    const nextPreset = resolvePresetUnits(PRINT_RELATION_PRESETS[0], nextUnits);
+    setBoardUnits(
+      nextPreset.length >= 2 ? nextPreset : nextUnits.slice(0, 3)
+    );
+    setCramMode(false);
+    setActiveTrickyTopic(null);
     const sorted = sortEventsChronologically(nextDb.events, 'asc');
-    setSelectedEventId(sorted[0]?.id ?? null);
+    setSelectedEventId(
+      typeof window !== 'undefined' && window.innerWidth >= 1024
+        ? sorted[0]?.id ?? null
+        : null
+    );
     setIsMobileDetailOpen(false);
     setIsPlacesDetailOpen(false);
+    setIsBoardDetailOpen(false);
   };
 
   const handleExportJson = () => {
@@ -486,6 +954,13 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const showDesktopMultiPrintBoard =
+    activeView === 'timeline' &&
+    desktopTimelineLayout === 'board' &&
+    availableUnits.length >= 2 &&
+    filters.search.trim() === '' &&
+    !activeTrickyTopic;
+
   return (
     <div className="min-h-screen flex flex-col bg-[#FBF9F5] text-[#1C1917]">
       <Header
@@ -494,27 +969,107 @@ export default function App() {
         onOpenImport={() => setIsImportOpen(true)}
       />
 
-      {activeView !== 'people' && activeView !== 'flashcards' && (
-        <FilterToolbar
-          datasetTitle={datasetTitle}
-          totalCount={database.events.length}
-          filteredCount={filteredEvents.length}
-          activeView={activeView}
-          groupMode={groupMode}
-          onChangeGroupMode={setGroupMode}
-          availableCategories={availableCategories}
-          filters={filters}
-          colorCounts={colorCounts}
-          colorLabels={colorLabels}
-          onOpenColorEdit={() => setIsColorEditOpen(true)}
-          onChangeFilters={setFilters}
-          onResetFilters={handleResetFilters}
-        />
-      )}
+      {activeView !== 'people' &&
+        activeView !== 'flashcards' &&
+        activeView !== 'mastery' && (
+          <FilterToolbar
+            datasetTitle={datasetTitle}
+            totalCount={database.events.length}
+            filteredCount={filteredEvents.length}
+            activeView={activeView}
+            desktopTimelineLayout={desktopTimelineLayout}
+            onChangeDesktopTimelineLayout={(nextLayout) => {
+              setDesktopTimelineLayout(nextLayout);
+              setIsBoardDetailOpen(false);
+            }}
+            groupMode={groupMode}
+            onChangeGroupMode={setGroupMode}
+            availableCategories={availableCategories}
+            unitSummaries={unitSummaries}
+            filters={filters}
+            colorCounts={colorCounts}
+            colorLabels={colorLabels}
+            redSheetMode={redSheetMode}
+            onToggleRedSheetMode={handleToggleRedSheetMode}
+            cramMode={cramMode}
+            onToggleCramMode={handleToggleCramMode}
+            expandAllFlows={expandAllFlows}
+            onToggleExpandAllFlows={() => setExpandAllFlows((prev) => !prev)}
+            revealedCount={revealedTermKeys.size}
+            onResetRevealedTerms={handleResetRevealedTerms}
+            activeTrickyTitle={activeTrickyTopic?.title ?? null}
+            onOpenTrickyFocus={() => setIsTrickyModalOpen(true)}
+            onClearTrickyFocus={() => setActiveTrickyTopic(null)}
+            onOpenColorEdit={() => setIsColorEditOpen(true)}
+            onChangeFilters={setFilters}
+            onResetFilters={handleResetFilters}
+          />
+        )}
 
-      <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-        {activeView === 'flashcards' ? (
-          <FlashcardWorkspace />
+      <main
+        className={`flex-1 w-full mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 pb-24 md:py-6 ${
+          showDesktopMultiPrintBoard ? 'max-w-[1440px]' : 'max-w-[1280px]'
+        }`}
+      >
+        {activeView === 'timeline' && returnBanner && (
+          <div
+            data-testid="timeline-return-banner"
+            className="mb-4 px-3.5 py-2.5 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                data-testid="timeline-return-banner-btn"
+                onClick={() => {
+                  const dest = returnBanner.from;
+                  setReturnBanner(null);
+                  setIsMobileDetailOpen(false);
+                  setActiveView(dest);
+                  window.scrollTo({ top: 0 });
+                }}
+                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 text-xs font-semibold text-white bg-[#1E3A8A] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{returnBanner.label}</span>
+              </button>
+              {returnBanner.contextNote && (
+                <span className="text-xs text-[#1E3A8A] truncate">
+                  参照元: {returnBanner.contextNote}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setReturnBanner(null)}
+              aria-label="戻るバーを閉じる"
+              className="p-1 text-[#1E3A8A]/70 hover:text-[#1E3A8A] shrink-0"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {activeView === 'mastery' ? (
+          <ExamMasteryCenter
+            availableUnits={availableUnits}
+            timelineEvents={database.events}
+            reviewedUnits={reviewedUnits}
+            quizHistory={quizHistory}
+            onToggleUnitReviewed={handleToggleUnitReviewed}
+            onRecordQuizSession={handleRecordQuizSession}
+            onJumpToTimelinePrint={handleJumpToTimelinePrintFromMastery}
+            onJumpToTimelineEvent={(eventId, from) =>
+              handleJumpToTimelineEvent(eventId, from)
+            }
+            onJumpToFlashcardsUnit={handleJumpToFlashcardsUnit}
+          />
+        ) : activeView === 'flashcards' ? (
+          <FlashcardWorkspace
+            pendingUnitLaunch={pendingFlashcardUnit}
+            onConsumePendingUnitLaunch={() => setPendingFlashcardUnit(null)}
+            onReturnToTimeline={() => handleChangeView('timeline')}
+            onInspectCardInTimeline={handleInspectFlashcardInTimeline}
+          />
         ) : activeView === 'people' ? (
           <PeopleDirectoryView
             events={database.events}
@@ -539,54 +1094,158 @@ export default function App() {
             onResetFilters={handleResetFilters}
           />
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-            <div className="lg:col-span-7 xl:col-span-8 min-w-0">
-              <TimelineView
-                events={filteredEvents}
-                allEvents={database.events}
-                selectedEventId={selectedEvent?.id ?? null}
-                groupMode={groupMode}
-                eventColors={eventColors}
-                colorLabels={colorLabels}
-                personProfiles={personProfiles}
-                onSelectEvent={handleSelectEvent}
-                onClearSelection={() => setSelectedEventId(null)}
-                onOpenColorEdit={() => setIsColorEditOpen(true)}
-                onResetFilters={handleResetFilters}
-              />
-            </div>
+          <>
+            {/* PC Multi-Print Side-by-Side Board (lg and up when board mode active) */}
+            {showDesktopMultiPrintBoard && (
+              <div className="hidden lg:block">
+                <PrintBoardView
+                  allEvents={database.events}
+                  filteredEvents={boardFilteredEvents}
+                  availableUnits={availableUnits}
+                  boardUnits={boardUnits}
+                  onChangeBoardUnits={setBoardUnits}
+                  selectedEventId={
+                    isBoardDetailOpen ? selectedEvent?.id ?? null : null
+                  }
+                  eventColors={eventColors}
+                  colorLabels={colorLabels}
+                  redSheetMode={redSheetMode}
+                  cramMode={cramMode}
+                  expandAllFlows={expandAllFlows}
+                  revealedTermKeys={revealedTermKeys}
+                  onToggleRevealTerm={handleToggleRevealTerm}
+                  onSelectEvent={handleSelectBoardEvent}
+                  onClearSelection={() => {
+                    setSelectedEventId(null);
+                    setIsBoardDetailOpen(false);
+                  }}
+                  onFocusSinglePrint={handleFocusSinglePrintFromBoard}
+                  onJumpToFlashcardsUnit={handleJumpToFlashcardsUnit}
+                />
+              </div>
+            )}
 
-            {/* Desktop sticky detail inspector */}
-            <aside
-              aria-label="出来事の詳細インスペクター"
-              className="hidden lg:block lg:col-span-5 xl:col-span-4 sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto archival-scroll"
+            {/* Single-Print / Mobile Focused Timeline View */}
+            <div
+              className={`${
+                showDesktopMultiPrintBoard ? 'grid lg:hidden' : 'grid'
+              } grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start`}
             >
-              <EventDetailPanel
-                event={selectedEvent}
-                allEvents={database.events}
-                eventColors={eventColors}
-                colorLabels={colorLabels}
-                personProfiles={personProfiles}
-                eventImages={
-                  selectedEvent ? eventImages[selectedEvent.id] ?? [] : []
-                }
-                onEditPersonPhoto={setEditingPersonName}
-                onOpenAddImage={(eventId) =>
-                  setImageModalTarget({ eventId, image: null })
-                }
-                onEditImage={(eventId, image) =>
-                  setImageModalTarget({ eventId, image })
-                }
-                onRemoveImage={handleRemoveEventImage}
-                onPreviewImage={(eventTitle, image) =>
-                  setLightboxPreview({ eventTitle, image })
-                }
-                onSelectEvent={setSelectedEventId}
-              />
-            </aside>
-          </div>
+              <div className="lg:col-span-7 xl:col-span-8 min-w-0">
+                <TimelineView
+                  events={filteredEvents}
+                  allEvents={database.events}
+                  selectedEventId={selectedEvent?.id ?? null}
+                  groupMode={groupMode}
+                  activePrintUnit={activePrintUnit}
+                  prevPrintUnit={prevPrintUnit}
+                  nextPrintUnit={nextPrintUnit}
+                  onSelectPrintUnit={handleSelectPrintUnit}
+                  onJumpToFlashcardsUnit={handleJumpToFlashcardsUnit}
+                  isActivePrintReviewed={
+                    activePrintUnit ? reviewedUnits.has(activePrintUnit) : false
+                  }
+                  onTogglePrintReviewed={handleToggleUnitReviewed}
+                  eventColors={eventColors}
+                  colorLabels={colorLabels}
+                  redSheetMode={redSheetMode}
+                  cramMode={cramMode}
+                  expandAllFlows={expandAllFlows}
+                  revealedTermKeys={revealedTermKeys}
+                  onToggleRevealTerm={handleToggleRevealTerm}
+                  onSelectEvent={handleSelectEvent}
+                  onClearSelection={() => setSelectedEventId(null)}
+                  onOpenColorEdit={() => setIsColorEditOpen(true)}
+                  onResetFilters={handleResetFilters}
+                />
+              </div>
+
+              {/* Desktop sticky detail inspector (single-print mode) */}
+              <aside
+                aria-label="出来事の詳細インスペクター"
+                className="hidden lg:block lg:col-span-5 xl:col-span-4 sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto archival-scroll"
+              >
+                <EventDetailPanel
+                  event={selectedEvent}
+                  allEvents={database.events}
+                  eventColors={eventColors}
+                  colorLabels={colorLabels}
+                  personProfiles={personProfiles}
+                  eventImages={
+                    selectedEvent ? eventImages[selectedEvent.id] ?? [] : []
+                  }
+                  redSheetMode={redSheetMode}
+                  revealedTermKeys={revealedTermKeys}
+                  onToggleRevealTerm={handleToggleRevealTerm}
+                  onJumpToFlashcardsUnit={handleJumpToFlashcardsUnit}
+                  prevEventTitle={prevEvent?.title ?? null}
+                  nextEventTitle={nextEvent?.title ?? null}
+                  onSelectPrevEvent={
+                    prevEvent
+                      ? () => setSelectedEventId(prevEvent.id)
+                      : undefined
+                  }
+                  onSelectNextEvent={
+                    nextEvent
+                      ? () => setSelectedEventId(nextEvent.id)
+                      : undefined
+                  }
+                  onEditPersonPhoto={setEditingPersonName}
+                  onOpenAddImage={(eventId) =>
+                    setImageModalTarget({ eventId, image: null })
+                  }
+                  onEditImage={(eventId, image) =>
+                    setImageModalTarget({ eventId, image })
+                  }
+                  onRemoveImage={handleRemoveEventImage}
+                  onPreviewImage={(eventTitle, image) =>
+                    setLightboxPreview({ eventTitle, image })
+                  }
+                  onSelectEvent={setSelectedEventId}
+                />
+              </aside>
+            </div>
+          </>
         )}
       </main>
+
+      {/* Mobile One-Handed Floating Quick Controls (Red Sheet + Back to Top while scrolled) */}
+      {activeView === 'timeline' &&
+        showMobileQuickDock &&
+        !isMobileDetailOpen &&
+        !isTrickyModalOpen && (
+          <div
+            data-testid="mobile-floating-dock"
+            className="md:hidden fixed right-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-30 flex flex-col items-end gap-2"
+          >
+            <button
+              type="button"
+              onClick={handleToggleRedSheetMode}
+              aria-pressed={redSheetMode}
+              aria-label="赤シート切替"
+              className={`min-h-[44px] px-3.5 rounded-xl border shadow-md inline-flex items-center gap-1.5 text-xs font-semibold transition-colors ${
+                redSheetMode
+                  ? 'bg-[#9A3412] text-[#FBF9F5] border-[#9A3412]'
+                  : 'bg-[#FBF9F5]/95 text-[#1C1917] border-[#D6CEBE]'
+              }`}
+            >
+              {redSheetMode ? (
+                <EyeOff className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Eye className="w-4 h-4 text-[#9A3412]" aria-hidden="true" />
+              )}
+              <span>{redSheetMode ? '赤シートON' : '赤シート'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+              aria-label="ページ上部へ戻る"
+              className="min-h-[44px] min-w-[44px] rounded-xl border border-[#D6CEBE] bg-[#FBF9F5]/95 text-[#1C1917] shadow-md flex items-center justify-center"
+            >
+              <ArrowUp className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
       {/* Mobile slide-over detail drawer for Timeline view */}
       {isMobileDetailOpen && selectedEvent && activeView === 'timeline' && (
@@ -608,6 +1267,18 @@ export default function App() {
               colorLabels={colorLabels}
               personProfiles={personProfiles}
               eventImages={eventImages[selectedEvent.id] ?? []}
+              redSheetMode={redSheetMode}
+              revealedTermKeys={revealedTermKeys}
+              onToggleRevealTerm={handleToggleRevealTerm}
+              onJumpToFlashcardsUnit={handleJumpToFlashcardsUnit}
+              prevEventTitle={prevEvent?.title ?? null}
+              nextEventTitle={nextEvent?.title ?? null}
+              onSelectPrevEvent={
+                prevEvent ? () => setSelectedEventId(prevEvent.id) : undefined
+              }
+              onSelectNextEvent={
+                nextEvent ? () => setSelectedEventId(nextEvent.id) : undefined
+              }
               onEditPersonPhoto={setEditingPersonName}
               onOpenAddImage={(eventId) =>
                 setImageModalTarget({ eventId, image: null })
@@ -621,6 +1292,61 @@ export default function App() {
               }
               onSelectEvent={setSelectedEventId}
               onCloseMobile={() => setIsMobileDetailOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Desktop Slide-over Detail Drawer for Multi-Print Board */}
+      {isBoardDetailOpen && selectedEvent && showDesktopMultiPrintBoard && (
+        <div
+          className="hidden lg:flex fixed inset-0 z-40 bg-[#1C1917]/30 backdrop-blur-[1px] justify-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label="出来事の詳細"
+          data-testid="board-detail-drawer"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsBoardDetailOpen(false);
+          }}
+        >
+          <div className="w-full max-w-[460px] h-full bg-[#FBF9F5] border-l border-[#E6E0D6] shadow-2xl overflow-y-auto archival-scroll p-4">
+            <EventDetailPanel
+              event={selectedEvent}
+              allEvents={database.events}
+              eventColors={eventColors}
+              colorLabels={colorLabels}
+              personProfiles={personProfiles}
+              eventImages={eventImages[selectedEvent.id] ?? []}
+              redSheetMode={redSheetMode}
+              revealedTermKeys={revealedTermKeys}
+              onToggleRevealTerm={handleToggleRevealTerm}
+              onJumpToFlashcardsUnit={handleJumpToFlashcardsUnit}
+              onEditPersonPhoto={setEditingPersonName}
+              onOpenAddImage={(eventId) =>
+                setImageModalTarget({ eventId, image: null })
+              }
+              onEditImage={(eventId, image) =>
+                setImageModalTarget({ eventId, image })
+              }
+              onRemoveImage={handleRemoveEventImage}
+              onPreviewImage={(eventTitle, image) =>
+                setLightboxPreview({ eventTitle, image })
+              }
+              onSelectEvent={(nextId) => {
+                setSelectedEventId(nextId);
+                const nextEv = database.events.find((e) => e.id === nextId);
+                const nextUnit = nextEv ? extractEventUnit(nextEv) : null;
+                if (nextUnit && !boardUnits.includes(nextUnit)) {
+                  const nextBoard =
+                    boardUnits.length >= 3
+                      ? [...boardUnits.slice(0, 2), nextUnit]
+                      : [...boardUnits, nextUnit];
+                  setBoardUnits(
+                    availableUnits.filter((u) => nextBoard.includes(u))
+                  );
+                }
+              }}
+              onClose={() => setIsBoardDetailOpen(false)}
             />
           </div>
         </div>
@@ -648,6 +1374,18 @@ export default function App() {
               colorLabels={colorLabels}
               personProfiles={personProfiles}
               eventImages={eventImages[selectedEvent.id] ?? []}
+              redSheetMode={redSheetMode}
+              revealedTermKeys={revealedTermKeys}
+              onToggleRevealTerm={handleToggleRevealTerm}
+              onJumpToFlashcardsUnit={handleJumpToFlashcardsUnit}
+              prevEventTitle={prevEvent?.title ?? null}
+              nextEventTitle={nextEvent?.title ?? null}
+              onSelectPrevEvent={
+                prevEvent ? () => setSelectedEventId(prevEvent.id) : undefined
+              }
+              onSelectNextEvent={
+                nextEvent ? () => setSelectedEventId(nextEvent.id) : undefined
+              }
               onEditPersonPhoto={setEditingPersonName}
               onOpenAddImage={(eventId) =>
                 setImageModalTarget({ eventId, image: null })
@@ -665,6 +1403,17 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <ExamTrickyFocusPanel
+        isOpen={isTrickyModalOpen}
+        onClose={() => setIsTrickyModalOpen(false)}
+        activeTopicId={activeTrickyTopic?.id ?? null}
+        redSheetMode={redSheetMode}
+        revealedTermKeys={revealedTermKeys}
+        onToggleRevealTerm={handleToggleRevealTerm}
+        onFocusTopicOnTimeline={handleFocusTrickyTopic}
+        onJumpToFlashcardsUnit={handleJumpToFlashcardsUnit}
+      />
 
       <ImportModal
         isOpen={isImportOpen}

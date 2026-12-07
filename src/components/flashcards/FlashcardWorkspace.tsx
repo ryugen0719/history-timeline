@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   BarChart3,
   BookOpen,
   Check,
@@ -55,6 +56,7 @@ const STORAGE_KEY_LOGS = 'chrononote_flashcards_logs_v1';
 const STORAGE_KEY_HISTORY = 'chrononote_flashcards_history_v1';
 const STORAGE_KEY_SESSION = 'chrononote_flashcards_active_session_v1';
 const STORAGE_KEY_HUB_PREFS = 'chrononote_flashcards_hub_prefs_v1';
+const STORAGE_KEY_UNIT34_MIGRATED = 'chrononote_flashcards_unit34_migrated_v1';
 
 const DEFAULT_HUB_PREFS: HubLaunchPrefs = {
   mode: 'flip',
@@ -182,6 +184,86 @@ function deduplicateStoredTerm3Data(
   };
 }
 
+const UNIT_34_NAME = '34. 世界恐慌';
+
+function mergeMissingUnit34Cards(
+  scopes: ExamScope[],
+  cards: Flashcard[]
+): { scopes: ExamScope[]; cards: Flashcard[]; addedCount: number } {
+  const hasTerm3Scope = scopes.some((s) => s.id === TERM3_SCOPE_ID);
+  if (!hasTerm3Scope) {
+    return { scopes, cards, addedCount: 0 };
+  }
+
+  let alreadyMigrated = false;
+  try {
+    alreadyMigrated = localStorage.getItem(STORAGE_KEY_UNIT34_MIGRATED) === '1';
+  } catch {
+    alreadyMigrated = false;
+  }
+
+  const hasUnit34 = cards.some(
+    (c) => c.scopeId === TERM3_SCOPE_ID && c.unit === UNIT_34_NAME
+  );
+
+  if (hasUnit34 || alreadyMigrated) {
+    return { scopes, cards, addedCount: 0 };
+  }
+
+  const unit34Defaults = INITIAL_FLASHCARDS.filter(
+    (c) => c.scopeId === TERM3_SCOPE_ID && c.unit === UNIT_34_NAME
+  );
+  if (unit34Defaults.length === 0) {
+    return { scopes, cards, addedCount: 0 };
+  }
+
+  const existingKeys = new Set(
+    cards
+      .filter((c) => c.scopeId === TERM3_SCOPE_ID)
+      .map((c) => `${c.front}\u0000${c.back}`)
+  );
+  const existingIds = new Set(cards.map((c) => c.id));
+  let maxNum = cards
+    .filter((c) => c.scopeId === TERM3_SCOPE_ID)
+    .reduce((max, c) => Math.max(max, c.number), 0);
+
+  const toAppend: Flashcard[] = [];
+  for (const card of unit34Defaults) {
+    if (existingKeys.has(`${card.front}\u0000${card.back}`)) continue;
+    maxNum += 1;
+    const safeId = existingIds.has(card.id)
+      ? `${card.id}-u34-${maxNum}`
+      : card.id;
+    toAppend.push({
+      ...card,
+      id: safeId,
+      number: maxNum,
+    });
+  }
+
+  try {
+    localStorage.setItem(STORAGE_KEY_UNIT34_MIGRATED, '1');
+  } catch {
+    // Ignore storage quota errors
+  }
+
+  if (toAppend.length === 0) {
+    return { scopes, cards, addedCount: 0 };
+  }
+
+  const nextScopes = scopes.map((scope) =>
+    scope.id === TERM3_SCOPE_ID
+      ? { ...scope, description: INITIAL_EXAM_SCOPES[0].description }
+      : scope
+  );
+
+  return {
+    scopes: nextScopes,
+    cards: [...cards, ...toAppend],
+    addedCount: toAppend.length,
+  };
+}
+
 function loadInitialFlashcardState() {
   const savedScopes = loadFromStorage<ExamScope[] | null>(STORAGE_KEY_SCOPES, null);
   const savedCards = loadFromStorage<Flashcard[] | null>(STORAGE_KEY_CARDS, null);
@@ -192,10 +274,31 @@ function loadInitialFlashcardState() {
   const baseCards =
     savedCards && savedCards.length > 0 ? savedCards : INITIAL_FLASHCARDS;
 
-  return deduplicateStoredTerm3Data(baseScopes, baseCards, savedSrs);
+  const deduped = deduplicateStoredTerm3Data(baseScopes, baseCards, savedSrs);
+  const merged = mergeMissingUnit34Cards(deduped.scopes, deduped.cards);
+
+  return {
+    scopes: merged.scopes,
+    cards: merged.cards,
+    srsMap: deduped.srsMap,
+    removedCount: deduped.removedCount,
+    addedUnit34Count: merged.addedCount,
+  };
 }
 
-export function FlashcardWorkspace() {
+export interface FlashcardWorkspaceProps {
+  pendingUnitLaunch?: { unit: string; nonce: number } | null;
+  onConsumePendingUnitLaunch?: () => void;
+  onReturnToTimeline?: () => void;
+  onInspectCardInTimeline?: (card: Flashcard) => void;
+}
+
+export function FlashcardWorkspace({
+  pendingUnitLaunch,
+  onConsumePendingUnitLaunch,
+  onReturnToTimeline,
+  onInspectCardInTimeline,
+}: FlashcardWorkspaceProps = {}) {
   const [initialData] = useState(() => loadInitialFlashcardState());
   const [scopes, setScopes] = useState<ExamScope[]>(initialData.scopes);
   const [cards, setCards] = useState<Flashcard[]>(initialData.cards);
@@ -431,6 +534,50 @@ export function FlashcardWorkspace() {
     },
     [cards, srsMap]
   );
+
+  // Handle direct unit jump from Timeline view
+  useEffect(() => {
+    if (!pendingUnitLaunch) return;
+    const rawTarget = pendingUnitLaunch.unit.trim();
+    const targetNum = rawTarget.match(/^(\d+)\./)?.[1];
+
+    const matchedCard = cards.find((c) => {
+      if (c.suspended) return false;
+      if (c.unit === rawTarget) return true;
+      if (targetNum && c.unit.match(/^(\d+)\./)?.[1] === targetNum) return true;
+      return false;
+    });
+
+    if (matchedCard) {
+      setActiveScopeId(matchedCard.scopeId);
+      handleLaunchSession({
+        scopeId: matchedCard.scopeId,
+        chapter: matchedCard.chapter || 'all',
+        unit: matchedCard.unit,
+        selectedTags: [],
+        tagMatchMode: 'and',
+        filterPreset: 'all',
+        orderMode: hubPrefs.orderMode,
+        swapFrontBack: false,
+        recordToSrs: true,
+        mode: hubPrefs.mode,
+        label: matchedCard.unit,
+      });
+    } else {
+      setSubView('hub');
+      showToast(`「${rawTarget}」に対応する一問一答が見つかりませんでした。`);
+    }
+
+    onConsumePendingUnitLaunch?.();
+  }, [
+    pendingUnitLaunch,
+    cards,
+    handleLaunchSession,
+    hubPrefs.mode,
+    hubPrefs.orderMode,
+    onConsumePendingUnitLaunch,
+    showToast,
+  ]);
 
   const handleResumeSavedSession = useCallback(() => {
     if (!reconciledSavedSession) return;
@@ -837,74 +984,85 @@ export function FlashcardWorkspace() {
   }, [showToast]);
 
   const isInStudyFocus = subView === 'study';
-  const showMobileBottomNav = !isInStudyFocus && !isStudyMobileDockActive;
 
   return (
     <div
-      className={`space-y-6 ${
-        isStudyMobileDockActive
-          ? 'pb-36 md:pb-0'
-          : showMobileBottomNav
-            ? 'pb-20 md:pb-0'
-            : 'pb-8 md:pb-0'
+      className={`space-y-5 sm:space-y-6 ${
+        isStudyMobileDockActive ? 'pb-36 md:pb-0' : 'pb-6 md:pb-0'
       }`}
     >
-      {/* Clean 3-Pillar Desktop Navigation (hidden during distraction-free study stage) */}
+      {/* Clean 3-Pillar Navigation visible on both Mobile & Desktop (never covers main app bottom nav) */}
       {!isInStudyFocus && (
-        <div className="hidden md:flex items-center justify-between gap-4 pb-3 border-b border-[#E6E0D6]">
-          <nav
-            aria-label="一問一答セクション切替"
-            className="flex items-center gap-1 p-1 bg-[#F4F0E8] rounded-lg"
-          >
-            <button
-              type="button"
-              onClick={() => setSubView('hub')}
-              className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                subView === 'hub'
-                  ? 'bg-white text-[#1C1917] shadow-xs'
-                  : 'text-[#57534E] hover:text-[#1C1917]'
-              }`}
-            >
-              <BookOpen className="w-4 h-4" aria-hidden="true" />
-              学習
-              {totalDueInActiveScope > 0 && (
-                <span className="font-mono text-xs tabular-nums text-[#9A3412] ml-0.5">
-                  {totalDueInActiveScope}
-                </span>
-              )}
-            </button>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-[#E6E0D6]">
+          <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial">
+            {onReturnToTimeline && (
+              <button
+                type="button"
+                onClick={onReturnToTimeline}
+                data-testid="flashcards-back-to-timeline"
+                className="inline-flex items-center gap-1 min-h-[38px] sm:min-h-[34px] px-2.5 text-xs sm:text-sm font-medium text-[#57534E] hover:text-[#1C1917] bg-white border border-[#D6CEBE] hover:border-[#1C1917] rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>年表へ</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setSubView('analytics')}
-              className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                subView === 'analytics'
-                  ? 'bg-white text-[#1C1917] shadow-xs'
-                  : 'text-[#57534E] hover:text-[#1C1917]'
-              }`}
+            <nav
+              aria-label="一問一答セクション切替"
+              className="flex items-center gap-1 p-1 bg-[#F4F0E8] rounded-lg flex-1 sm:flex-initial"
             >
-              <BarChart3 className="w-4 h-4" aria-hidden="true" />
-              記録・履歴
-            </button>
+              <button
+                type="button"
+                onClick={() => setSubView('hub')}
+                className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 sm:px-4 py-1 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  subView === 'hub'
+                    ? 'bg-white text-[#1C1917] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
+                学習
+                {totalDueInActiveScope > 0 && (
+                  <span className="font-mono text-xs tabular-nums text-[#9A3412] ml-0.5">
+                    {totalDueInActiveScope}
+                  </span>
+                )}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setSubView('manage')}
-              className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                subView === 'manage'
-                  ? 'bg-white text-[#1C1917] shadow-xs'
-                  : 'text-[#57534E] hover:text-[#1C1917]'
-              }`}
-            >
-              <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
-              問題管理
-            </button>
-          </nav>
+              <button
+                type="button"
+                onClick={() => setSubView('analytics')}
+                className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 sm:px-4 py-1 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  subView === 'analytics'
+                    ? 'bg-white text-[#1C1917] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
+                <span className="hidden sm:inline">記録・履歴</span>
+                <span className="sm:hidden">記録</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSubView('manage')}
+                className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 sm:px-4 py-1 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  subView === 'manage'
+                    ? 'bg-white text-[#1C1917] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
+                <span className="hidden sm:inline">問題管理</span>
+                <span className="sm:hidden">管理</span>
+              </button>
+            </nav>
+          </div>
 
           {toastMessage && (
             <div
               role="status"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#166534] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md"
+              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#166534] bg-[#F0FDF4] border border-[#BBF7D0] rounded-md"
             >
               <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{toastMessage}</span>
@@ -965,6 +1123,8 @@ export function FlashcardWorkspace() {
           onSyncSession={handleSyncActiveSession}
           onMobileDockActiveChange={setIsStudyMobileDockActive}
           onBackToHub={() => setSubView('hub')}
+          onReturnToTimeline={onReturnToTimeline}
+          onInspectCardInTimeline={onInspectCardInTimeline}
         />
       )}
 
@@ -1009,63 +1169,6 @@ export function FlashcardWorkspace() {
           onExportBackupJson={handleExportBackupJson}
           onRestoreInitialTerm3={handleRestoreInitialTerm3}
         />
-      )}
-
-      {/* Clean 3-Tab Mobile Bottom Navigation Bar */}
-      {showMobileBottomNav && (
-        <nav
-          aria-label="一問一答モバイルナビゲーション"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#FBF9F5]/95 backdrop-blur-md border-t border-[#E6E0D6] pb-safe"
-        >
-          <div className="grid grid-cols-3 h-15">
-            <button
-              type="button"
-              onClick={() => {
-                setSubView('hub');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              aria-current={subView === 'hub' ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                subView === 'hub' ? 'text-[#9A3412]' : 'text-[#57534E]'
-              }`}
-            >
-              <BookOpen className="w-5 h-5" aria-hidden="true" />
-              <span className="text-[11px] font-medium whitespace-nowrap">
-                学習{totalDueInActiveScope > 0 ? ` (${totalDueInActiveScope})` : ''}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSubView('analytics');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              aria-current={subView === 'analytics' ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                subView === 'analytics' ? 'text-[#9A3412]' : 'text-[#57534E]'
-              }`}
-            >
-              <BarChart3 className="w-5 h-5" aria-hidden="true" />
-              <span className="text-[11px] font-medium whitespace-nowrap">記録</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSubView('manage');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              aria-current={subView === 'manage' ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                subView === 'manage' ? 'text-[#9A3412]' : 'text-[#57534E]'
-              }`}
-            >
-              <SlidersHorizontal className="w-5 h-5" aria-hidden="true" />
-              <span className="text-[11px] font-medium whitespace-nowrap">管理</span>
-            </button>
-          </div>
-        </nav>
       )}
 
       {/* Modals */}
