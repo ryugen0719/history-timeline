@@ -97,11 +97,14 @@ export function EventDetailPanel({
   if (!event) {
     return (
       <div className="bg-white border border-[#E6E0D6] rounded-lg p-8 text-center text-[#57534E]">
-        <p className="font-serif text-base text-[#1C1917] mb-1">
+        <p className="font-serif text-base text-[#1C1917] mb-1.5">
           出来事を選択してください
         </p>
         <p className="text-xs leading-relaxed">
-          左の出来事を選ぶと、流れ・概要・原因・結果・関係人物がここに表示されます。
+          左の出来事を選ぶと、流れ・原因・結果・関係人物がここに表示されます。
+        </p>
+        <p className="text-[11px] text-[#78716C] mt-2">
+          選択中は ↑↓ キーで移動、再クリックまたは Esc キーで解除できます。
         </p>
       </div>
     );
@@ -212,12 +215,14 @@ export function EventDetailPanel({
             <button
               type="button"
               onClick={onClose ?? onCloseMobile}
-              aria-label="詳細パネルを閉じる"
-              className={`min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center -mr-2 -mt-1 text-[#57534E] hover:text-[#1C1917] hover:bg-black/5 rounded-lg shrink-0 transition-colors ${
+              data-testid="detail-close-btn"
+              aria-label="選択を解除して詳細パネルを閉じる"
+              title="選択解除 (Esc)"
+              className={`min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] flex items-center justify-center -mr-2 -mt-1 text-[#57534E] hover:text-[#1C1917] hover:bg-black/5 rounded-lg shrink-0 transition-colors ${
                 onClose ? '' : 'lg:hidden'
               }`}
             >
-              <X className="w-5 h-5" />
+              <X className="w-4.5 h-4.5 sm:w-4 sm:h-4" />
             </button>
           )}
         </div>

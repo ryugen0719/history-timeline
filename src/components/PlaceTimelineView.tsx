@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Check,
   Columns3,
   GitFork,
   Layers,
   MapPin,
   Star,
   TableProperties,
+  X,
 } from 'lucide-react';
 import {
   COLOR_PALETTE,
@@ -363,19 +365,33 @@ export function PlaceTimelineView({
                       ? `含まれる場所: ${group.subPlaces.join('・')}`
                       : undefined
                   }
-                  className={`px-2.5 py-1 text-xs font-medium rounded border whitespace-nowrap shrink-0 transition-colors ${
+                  className={`inline-flex items-center gap-1 min-h-[36px] sm:min-h-0 px-2.5 py-1 text-xs font-medium rounded-lg sm:rounded border whitespace-nowrap shrink-0 transition-colors ${
                     active
                       ? 'bg-[#9A3412] text-[#FBF9F5] border-[#9A3412]'
-                      : 'bg-[#FBF9F5] text-[#57534E] border-[#E6E0D6] hover:text-[#1C1917]'
+                      : 'bg-[#FBF9F5] text-[#57534E] border-[#E6E0D6] hover:border-[#9A3412]/50 hover:text-[#1C1917]'
                   }`}
                 >
-                  {shortenRegionTitle(group.region)}{' '}
+                  {active && (
+                    <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{shortenRegionTitle(group.region)}</span>
                   <span className="font-mono tabular-nums opacity-75">
                     ({group.events.length})
                   </span>
                 </button>
               );
             })}
+            {selectedRegionsFilter.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedRegionsFilter([])}
+                data-testid="places-clear-region-filter"
+                className="inline-flex items-center gap-1 min-h-[36px] sm:min-h-0 px-2.5 py-1 text-xs font-medium text-[#9A3412] bg-[#FEF3C7]/45 hover:bg-[#9A3412] hover:text-[#FBF9F5] rounded-lg sm:rounded transition-colors whitespace-nowrap shrink-0"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+                <span>選択解除（{selectedRegionsFilter.length}）</span>
+              </button>
+            )}
           </div>
 
           {quickComparePairs.length > 0 && displayMode !== 'relations' && (
@@ -465,7 +481,7 @@ export function PlaceTimelineView({
                   : 'opacity-100'
               } ${
                 isSelected
-                  ? 'border-[#1C1917] ring-2 ring-[#1C1917]/80 bg-[#FBF9F5] shadow-xs'
+                  ? 'border-[#9A3412] ring-2 ring-[#9A3412]/20 bg-[#FFFDF9] shadow-xs'
                   : isRelated
                     ? 'border-[#1D4ED8] ring-1 ring-[#1D4ED8]/50 bg-[#EEF4FF] shadow-xs'
                     : isSpanCard
@@ -588,9 +604,14 @@ export function PlaceTimelineView({
                       <button
                         type="button"
                         onClick={onClearSelection}
-                        className="text-xs text-[#57534E] hover:text-[#1C1917] underline underline-offset-2 shrink-0"
+                        data-testid="places-clear-selection"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#D6CEBE] text-xs font-medium text-[#44403C] hover:border-[#1C1917] hover:text-[#1C1917] transition-colors shrink-0"
                       >
-                        選択を解除
+                        <X className="w-3 h-3" aria-hidden="true" />
+                        <span>選択解除</span>
+                        <span className="hidden sm:inline font-mono text-[10px] text-[#78716C]">
+                          Esc
+                        </span>
                       </button>
                     )}
                   </>

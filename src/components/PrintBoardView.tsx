@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import {
   buildSynchronizedChronoRows,
-  computeRelatedPrintsForUnit,
   PRINT_RELATION_PRESETS,
   resolvePresetUnits,
 } from '../data/printRelations';
@@ -189,16 +188,11 @@ export function PrintBoardView({
         sourceEvents.filter((ev) => extractEventUnit(ev) === unitLabel),
         'asc'
       );
-      const relatedPrints = computeRelatedPrintsForUnit(
-        unitLabel,
-        allEvents
-      ).slice(0, 4);
       return {
         unitLabel,
         meta: parseUnitMeta(unitLabel),
         events: unitEvents,
         dateSpan: getColumnDateSpan(unitEvents),
-        relatedPrints,
       };
     });
   }, [allEvents, filteredEvents, boardUnits]);
@@ -383,16 +377,6 @@ export function PrintBoardView({
     }
   };
 
-  const handleAddRelatedPrint = (targetUnit: string) => {
-    if (boardUnits.includes(targetUnit)) return;
-    const next =
-      boardUnits.length >= 3
-        ? [...boardUnits.slice(0, 2), targetUnit]
-        : [...boardUnits, targetUnit];
-    const ordered = availableUnits.filter((u) => next.includes(u));
-    onChangeBoardUnits(ordered);
-  };
-
   const matrixGridClass =
     columns.length <= 2
       ? 'grid-cols-[96px_repeat(2,minmax(0,1fr))]'
@@ -402,86 +386,159 @@ export function PrintBoardView({
 
   return (
     <div className="space-y-3.5" data-testid="print-board-view">
-      {/* Compact 1-Row Relationship Presets & Free Multi-Print Picker */}
+      {/* Single-Row Comparison Selector & Quiet Insight Bar */}
       <section
         aria-label="比較するプリントの組み合わせ"
-        className="bg-white border border-[#E6E0D6] rounded-lg px-3.5 py-2.5 space-y-2"
+        className="bg-white border border-[#E6E0D6] rounded-lg px-3.5 py-2 space-y-2"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <span className="text-[11px] font-medium text-[#78716C] mr-0.5 whitespace-nowrap">
-              関係セット:
-            </span>
-            {resolvedPresets.map((preset) => {
-              const isActive = activePreset?.id === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => {
-                    onChangeBoardUnits(preset.units);
-                    setShowCustomPicker(false);
-                  }}
-                  aria-pressed={isActive}
-                  data-testid={`board-preset-${preset.id}`}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'bg-[#1C1917] text-[#FBF9F5] border-[#1C1917] font-semibold'
-                      : 'bg-[#FBF9F5] text-[#44403C] border-[#E6E0D6] hover:border-[#9A3412] hover:text-[#1C1917]'
-                  }`}
-                >
-                  <span
-                    className={`font-mono tabular-nums text-[11px] ${
-                      isActive ? 'text-[#F59E0B]' : 'text-[#9A3412]'
-                    }`}
-                  >
-                    {preset.shortLabel}
-                  </span>
-                  <span>{preset.label}</span>
-                </button>
-              );
-            })}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <label
+              htmlFor="board-preset-select"
+              className="text-xs font-medium text-[#78716C] whitespace-nowrap shrink-0"
+            >
+              組み合わせ
+            </label>
+            <select
+              id="board-preset-select"
+              data-testid="board-preset-select"
+              value={activePreset?.id ?? '__custom__'}
+              onChange={(e) => {
+                const chosen = resolvedPresets.find(
+                  (p) => p.id === e.target.value
+                );
+                if (chosen) {
+                  onChangeBoardUnits(chosen.units);
+                  setShowCustomPicker(false);
+                }
+              }}
+              className="h-8 pl-2.5 pr-7 text-xs font-medium text-[#1C1917] bg-[#FBF9F5] border border-[#D6CEBE] rounded-md focus:outline-none focus:border-[#9A3412] max-w-[260px]"
+            >
+              {!activePreset && (
+                <option value="__custom__" disabled>
+                  カスタム選択（{boardUnits.length}枚）
+                </option>
+              )}
+              {resolvedPresets.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.shortLabel}｜{preset.label}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setShowCustomPicker((prev) => !prev)}
+              aria-expanded={showCustomPicker}
+              data-testid="board-custom-picker-toggle"
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                showCustomPicker
+                  ? 'bg-[#1C1917] text-[#FBF9F5] border-[#1C1917]'
+                  : 'bg-white text-[#57534E] border-[#D6CEBE] hover:border-[#1C1917] hover:text-[#1C1917]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>自由に選ぶ（{boardUnits.length}枚）</span>
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowCustomPicker((prev) => !prev)}
-            aria-expanded={showCustomPicker}
-            data-testid="board-custom-picker-toggle"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-              showCustomPicker
-                ? 'bg-[#1C1917] text-[#FBF9F5] border-[#1C1917]'
-                : 'bg-white text-[#57534E] border-[#D6CEBE] hover:border-[#1C1917] hover:text-[#1C1917]'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>自由に選ぶ（{boardUnits.length}枚）</span>
-          </button>
+          <div className="flex items-center gap-2 text-xs min-w-0 max-w-full lg:max-w-[54%]">
+            {activeFocusEvent ? (
+              <div className="inline-flex items-center gap-2 text-[#1D4ED8] min-w-0">
+                <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="font-medium truncate">
+                  「{activeFocusEvent.title}」の関連 {connectors.length}本
+                </span>
+                {selectedEventId && (
+                  <button
+                    type="button"
+                    onClick={onClearSelection}
+                    data-testid="board-clear-selection"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#D6CEBE] text-[#44403C] hover:border-[#1C1917] hover:text-[#1C1917] font-medium transition-colors shrink-0"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                    <span>選択解除</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p className="text-[#57534E] flex items-center gap-1.5 min-w-0">
+                <Link2
+                  className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {activePreset
+                    ? activePreset.summary
+                    : `表示中の ${columns.length} プリント間に ${totalCrossLinksOnBoard} 件の直接つながり`}
+                </span>
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Free 2–4 Print Multi-Selector */}
         {showCustomPicker && (
           <div
             data-testid="board-custom-picker"
-            className="pt-2 border-t border-[#F0EAE0] space-y-2"
+            data-keep-selection="true"
+            className="pt-2.5 border-t border-[#F0EAE0] space-y-2"
           >
-            <div className="text-[11px] text-[#78716C]">
-              並べて比較したいプリントを2〜4枚まで選択できます（4枚を超えると古い選択が入れ替わります）
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-2 text-[#57534E]">
+                <span className="font-semibold text-[#1C1917] font-mono tabular-nums">
+                  選択中 {boardUnits.length}/4枚
+                </span>
+                <span className="text-[#78716C]">
+                  {boardUnits.length <= 2
+                    ? '（比較のため最小2枚は残ります・追加で最大4枚まで）'
+                    : '（クリックで追加・解除できます／4枚超過時は古い選択と入替）'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {resolvedPresets[0] && activePreset?.id !== resolvedPresets[0].id && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeBoardUnits(resolvedPresets[0].units)}
+                    className="text-[#9A3412] hover:underline underline-offset-2 font-medium"
+                  >
+                    標準セットに戻す
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCustomPicker(false)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F4F0E8] text-[#1C1917] hover:bg-[#E6E0D6] font-medium transition-colors"
+                >
+                  完了
+                </button>
+              </div>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {availableUnits.map((unitLabel) => {
                 const meta = parseUnitMeta(unitLabel);
                 const selected = boardUnits.includes(unitLabel);
+                const isMinLocked = selected && boardUnits.length <= 2;
                 return (
                   <button
                     key={unitLabel}
                     type="button"
                     onClick={() => handleToggleUnitInBoard(unitLabel)}
+                    disabled={isMinLocked}
                     aria-pressed={selected}
+                    title={
+                      isMinLocked
+                        ? '比較表示には2枚以上の選択が必要です（別のプリントを追加してから解除できます）'
+                        : selected
+                          ? 'クリックで比較から外す'
+                          : 'クリックで比較に追加'
+                    }
                     className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md border transition-colors whitespace-nowrap ${
                       selected
-                        ? 'bg-[#1C1917] text-[#FBF9F5] border-[#1C1917] font-medium'
-                        : 'bg-[#FBF9F5] text-[#57534E] border-[#E6E0D6] hover:border-[#9A3412]'
+                        ? isMinLocked
+                          ? 'bg-[#1C1917]/85 text-[#FBF9F5] border-[#1C1917]/85 font-medium cursor-not-allowed'
+                          : 'bg-[#1C1917] text-[#FBF9F5] border-[#1C1917] hover:bg-[#9A3412] hover:border-[#9A3412] font-medium'
+                        : 'bg-[#FBF9F5] text-[#57534E] border-[#E6E0D6] hover:border-[#9A3412] hover:text-[#1C1917]'
                     }`}
                   >
                     {selected && (
@@ -500,50 +557,6 @@ export function PrintBoardView({
             </div>
           </div>
         )}
-
-        {/* Calm 1-Line Relationship Summary Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#F0EAE0] text-xs">
-          <p className="text-[#44403C] leading-relaxed flex items-center gap-2 min-w-0">
-            <Link2
-              className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              {activePreset ? (
-                activePreset.summary
-              ) : (
-                <>
-                  表示中の {columns.length} プリント間に{' '}
-                  <strong className="font-mono tabular-nums text-[#1D4ED8]">
-                    {totalCrossLinksOnBoard}件
-                  </strong>{' '}
-                  の直接つながりがあります。出来事にカーソルを合わせるかクリックすると、プリントをまたぐ関連線が光ります。
-                </>
-              )}
-            </span>
-          </p>
-
-          {activeFocusEvent ? (
-            <div className="inline-flex items-center gap-2 text-[#1D4ED8] shrink-0">
-              <span className="font-medium">
-                「{activeFocusEvent.title}」の関連 {connectors.length}本を表示中
-              </span>
-              {selectedEventId && (
-                <button
-                  type="button"
-                  onClick={onClearSelection}
-                  className="underline underline-offset-2 text-[#57534E] hover:text-[#1C1917]"
-                >
-                  解除
-                </button>
-              )}
-            </div>
-          ) : (
-            <span className="text-[11px] text-[#78716C] shrink-0">
-              同じ年代が横一列に揃います · 出来事に重ねると関連線を表示
-            </span>
-          )}
-        </div>
       </section>
 
       {/* Synchronized Chronological Comparative Timeline Ledger */}
@@ -626,47 +639,10 @@ export function PrintBoardView({
                   </div>
                 </div>
 
-                <h2 className="text-[16px] font-serif font-bold text-[#1C1917] leading-snug">
+              <h2 className="text-[15px] font-serif font-bold text-[#1C1917] leading-snug">
                   {col.meta.title}
                 </h2>
               </div>
-
-              {/* Related Prints Quick Bridge */}
-              {col.relatedPrints.length > 0 && (
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#78716C] pt-1 border-t border-[#E6E0D6]/80">
-                  <span className="shrink-0">関連:</span>
-                  {col.relatedPrints.map((rp) => {
-                    const rpMeta = parseUnitMeta(rp.targetUnit);
-                    const isOnBoard = boardUnits.includes(rp.targetUnit);
-                    return (
-                      <button
-                        key={rp.targetUnit}
-                        type="button"
-                        onClick={() =>
-                          isOnBoard
-                            ? onFocusSinglePrint(rp.targetUnit)
-                            : handleAddRelatedPrint(rp.targetUnit)
-                        }
-                        title={
-                          isOnBoard
-                            ? '表示中（クリックで1枚集中表示）'
-                            : `クリックで「${rpMeta.title}」を並べて比較`
-                        }
-                        className={`inline-flex items-center gap-0.5 transition-colors whitespace-nowrap ${
-                          isOnBoard
-                            ? 'font-semibold text-[#1D4ED8] hover:underline'
-                            : 'text-[#57534E] hover:text-[#9A3412] underline decoration-dotted underline-offset-2'
-                        }`}
-                      >
-                        <span className="font-mono tabular-nums">
-                          {rpMeta.number}
-                        </span>
-                        <span>{rpMeta.shortTitle}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
             </header>
           ))}
         </div>
@@ -907,12 +883,14 @@ export function PrintBoardView({
                                       onClick={() => onSelectEvent(ev.id)}
                                       onKeyDown={handleCardKeyDown}
                                       aria-pressed={selectedEventId === ev.id}
-                                      className={`relative z-10 flex-1 min-w-0 text-left cursor-pointer rounded-lg px-3 py-2.5 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917] ${
-                                        isFocused
-                                          ? 'bg-white border border-[#1C1917] shadow-sm'
-                                          : isConnected
-                                            ? 'bg-[#F5F8FF] border border-[#1D4ED8] shadow-xs'
-                                            : 'bg-white border border-[#E6E0D6] hover:border-[#B8AFA0]'
+                                      className={`relative z-10 flex-1 min-w-0 text-left cursor-pointer rounded-lg px-3 py-2.5 transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917] ${
+                                        selectedEventId === ev.id
+                                          ? 'bg-[#FFFDF9] border border-[#9A3412] ring-2 ring-[#9A3412]/15 shadow-sm'
+                                          : isFocused
+                                            ? 'bg-white border border-[#1C1917] shadow-sm'
+                                            : isConnected
+                                              ? 'bg-[#F5F8FF] border border-[#1D4ED8] shadow-xs'
+                                              : 'bg-white border border-[#E6E0D6] hover:border-[#B8AFA0]'
                                       }`}
                                       style={
                                         colorDef && !isConnected

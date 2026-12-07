@@ -48,6 +48,7 @@ import {
   type PersonProfilesMap,
   type TimelineFilters,
   type TimelineGroupMode,
+  type TimelineScope,
   type ViewMode,
 } from './types/timeline';
 import type { Flashcard } from './types/flashcards';
@@ -89,6 +90,7 @@ const STORAGE_KEY_EVENT_IMAGES = 'history_timeline_archive_event_images_v1';
 const STORAGE_KEY_DEFAULT_VERSION =
   'history_timeline_archive_default_version_v1';
 const STORAGE_KEY_ACTIVE_UNIT = 'history_timeline_archive_active_unit_v1';
+const STORAGE_KEY_TIMELINE_SCOPE = 'chrononote_timeline_scope_v2';
 
 const DEFAULT_FILTERS: TimelineFilters = {
   search: '',
@@ -143,26 +145,35 @@ export default function App() {
   const [database, setDatabase] = useState<HistoricalDatabase>(initial.db);
   const [datasetTitle, setDatasetTitle] = useState<string>(initial.title);
   const [activeView, setActiveView] = useState<ViewMode>('timeline');
-  const [groupMode, setGroupMode] = useState<TimelineGroupMode>('unit');
-  const [filters, setFilters] = useState<TimelineFilters>(() => {
-    const units = extractAvailableUnits(initial.db.events);
-    if (units.length === 0) return DEFAULT_FILTERS;
+  const [timelineScope, setTimelineScope] = useState<TimelineScope>(() => {
     try {
-      const savedUnit = localStorage.getItem(STORAGE_KEY_ACTIVE_UNIT);
-      if (savedUnit === 'all' || (savedUnit && units.includes(savedUnit))) {
-        return { ...DEFAULT_FILTERS, unit: savedUnit };
+      const saved = localStorage.getItem(STORAGE_KEY_TIMELINE_SCOPE);
+      if (saved === 'all' || saved === 'print' || saved === 'compare') {
+        return saved;
       }
     } catch {
       // Ignore storage read errors
     }
-    return { ...DEFAULT_FILTERS, unit: units[0] };
+    return 'all';
   });
+  const [groupMode, setGroupMode] = useState<TimelineGroupMode>('era');
+  const [selectedPrintUnit, setSelectedPrintUnit] = useState<string>(() => {
+    const units = extractAvailableUnits(initial.db.events);
+    if (units.length === 0) return '';
+    try {
+      const savedUnit = localStorage.getItem(STORAGE_KEY_ACTIVE_UNIT);
+      if (savedUnit && units.includes(savedUnit)) {
+        return savedUnit;
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return units[0];
+  });
+  const [filters, setFilters] = useState<TimelineFilters>(DEFAULT_FILTERS);
   const [redSheetMode, setRedSheetMode] = useState(false);
   const [cramMode, setCramMode] = useState(false);
   const [expandAllFlows, setExpandAllFlows] = useState(false);
-  const [desktopTimelineLayout, setDesktopTimelineLayout] = useState<
-    'board' | 'single'
-  >('board');
   const [boardUnits, setBoardUnits] = useState<string[]>(() => {
     const units = extractAvailableUnits(initial.db.events);
     if (units.length === 0) return [];
@@ -224,13 +235,7 @@ export default function App() {
     return merged;
   });
 
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      return null;
-    }
-    const sorted = sortEventsChronologically(initial.db.events, 'asc');
-    return sorted[0]?.id ?? null;
-  });
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [isMobileDetailOpen, setIsMobileDetailOpen] = useState(false);
   const [isPlacesDetailOpen, setIsPlacesDetailOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
@@ -257,17 +262,21 @@ export default function App() {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  useEffect(() => {
-    if (!isPlacesDetailOpen && !isBoardDetailOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsPlacesDetailOpen(false);
-        setIsBoardDetailOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isPlacesDetailOpen, isBoardDetailOpen]);
+  const handleClearSelection = useCallback(() => {
+    setSelectedEventId(null);
+    setIsMobileDetailOpen(false);
+    setIsPlacesDetailOpen(false);
+    setIsBoardDetailOpen(false);
+  }, []);
+
+  const scrollCardIntoView = useCallback((eventId: string) => {
+    window.requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-event-id="${CSS.escape(eventId)}"]`
+      );
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }, []);
 
   const wikiCheckedRef = useRef<Set<string>>(
     new Set(loadJsonFromStorage<string[]>(STORAGE_KEY_WIKI_CHECKED, []))
@@ -291,11 +300,21 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY_ACTIVE_UNIT, filters.unit);
+      if (selectedPrintUnit) {
+        localStorage.setItem(STORAGE_KEY_ACTIVE_UNIT, selectedPrintUnit);
+      }
     } catch {
       // Ignore storage quota errors
     }
-  }, [filters.unit]);
+  }, [selectedPrintUnit]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_TIMELINE_SCOPE, timelineScope);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [timelineScope]);
 
   useEffect(() => {
     try {
@@ -412,12 +431,17 @@ export default function App() {
 
   const effectiveFilters = useMemo<TimelineFilters>(() => {
     const isSearching = filters.search.trim() !== '';
+    const usePrintUnit =
+      !isSearching &&
+      !activeTrickyTopic &&
+      timelineScope === 'print' &&
+      selectedPrintUnit !== '';
     return {
       ...filters,
-      unit: isSearching ? 'all' : filters.unit,
+      unit: usePrintUnit ? selectedPrintUnit : 'all',
       importance: cramMode ? 3 : filters.importance,
     };
-  }, [filters, cramMode]);
+  }, [filters, cramMode, timelineScope, selectedPrintUnit, activeTrickyTopic]);
 
   const baseEventsForFiltering = useMemo(() => {
     if (!activeTrickyTopic) return database.events;
@@ -456,12 +480,12 @@ export default function App() {
     [database.events, effectiveFilters, eventColors]
   );
 
-  // Keep desktop selection aligned with current filtered results so filtered cards never dim unexpectedly
+  // Keep selection aligned with current filtered results without auto-selecting/dimming cards
   useEffect(() => {
     if (!selectedEventId) return;
     if (
       activeView === 'timeline' &&
-      desktopTimelineLayout === 'board' &&
+      timelineScope === 'compare' &&
       filters.search.trim() === '' &&
       !activeTrickyTopic
     ) {
@@ -470,21 +494,20 @@ export default function App() {
       );
       if (!stillOnBoard) {
         setIsBoardDetailOpen(false);
+        setSelectedEventId(null);
       }
       return;
     }
     const stillVisible = filteredEvents.some((ev) => ev.id === selectedEventId);
     if (!stillVisible) {
-      const isDesktop =
-        typeof window !== 'undefined' && window.innerWidth >= 1024;
-      setSelectedEventId(isDesktop ? filteredEvents[0]?.id ?? null : null);
+      setSelectedEventId(null);
     }
   }, [
     filteredEvents,
     boardFilteredEvents,
     selectedEventId,
     activeView,
-    desktopTimelineLayout,
+    timelineScope,
     filters.search,
     activeTrickyTopic,
   ]);
@@ -547,9 +570,10 @@ export default function App() {
   const activePrintUnit =
     !activeTrickyTopic &&
     filters.search.trim() === '' &&
-    filters.unit !== 'all' &&
-    availableUnits.includes(filters.unit)
-      ? filters.unit
+    timelineScope === 'print' &&
+    selectedPrintUnit &&
+    availableUnits.includes(selectedPrintUnit)
+      ? selectedPrintUnit
       : null;
 
   const activePrintIndex = activePrintUnit
@@ -581,6 +605,89 @@ export default function App() {
     selectedEventIndex >= 0 && selectedEventIndex < filteredEvents.length - 1
       ? filteredEvents[selectedEventIndex + 1]
       : null;
+
+  const handleStepSelectedEvent = useCallback(
+    (eventId: string) => {
+      setSelectedEventId(eventId);
+      scrollCardIntoView(eventId);
+    },
+    [scrollCardIntoView]
+  );
+
+  // Global keyboard shortcuts for effortless selection & deselection
+  useEffect(() => {
+    const anyModalOpen =
+      isImportOpen ||
+      isColorEditOpen ||
+      isTrickyModalOpen ||
+      Boolean(editingPersonName) ||
+      Boolean(imageModalTarget) ||
+      Boolean(lightboxPreview);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (anyModalOpen) return;
+
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === 'Escape') {
+        if (
+          isPlacesDetailOpen ||
+          isBoardDetailOpen ||
+          isMobileDetailOpen ||
+          selectedEventId !== null
+        ) {
+          e.preventDefault();
+          handleClearSelection();
+        }
+        return;
+      }
+
+      if (isEditable) return;
+
+      if (
+        activeView === 'timeline' &&
+        timelineScope !== 'compare' &&
+        selectedEventId !== null &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        if (e.key === 'ArrowDown' && nextEvent) {
+          e.preventDefault();
+          handleStepSelectedEvent(nextEvent.id);
+        } else if (e.key === 'ArrowUp' && prevEvent) {
+          e.preventDefault();
+          handleStepSelectedEvent(prevEvent.id);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    isImportOpen,
+    isColorEditOpen,
+    isTrickyModalOpen,
+    editingPersonName,
+    imageModalTarget,
+    lightboxPreview,
+    isPlacesDetailOpen,
+    isBoardDetailOpen,
+    isMobileDetailOpen,
+    selectedEventId,
+    activeView,
+    timelineScope,
+    nextEvent,
+    prevEvent,
+    handleClearSelection,
+    handleStepSelectedEvent,
+  ]);
 
   const handleToggleRedSheetMode = useCallback(() => {
     setRedSheetMode((prev) => {
@@ -655,9 +762,9 @@ export default function App() {
       setFilters((prev) => ({
         ...DEFAULT_FILTERS,
         sortOrder: prev.sortOrder,
-        unit: unitLabel,
       }));
-      setDesktopTimelineLayout('single');
+      setSelectedPrintUnit(unitLabel);
+      setTimelineScope('print');
       setIsBoardDetailOpen(false);
       setIsMobileDetailOpen(false);
       setReturnBanner({
@@ -681,14 +788,16 @@ export default function App() {
       const targetUnit = target ? extractEventUnit(target) : null;
       setActiveTrickyTopic(null);
       setCramMode(false);
+      setFilters((prev) => ({
+        ...DEFAULT_FILTERS,
+        sortOrder: prev.sortOrder,
+      }));
       if (targetUnit) {
-        setFilters((prev) => ({
-          ...DEFAULT_FILTERS,
-          sortOrder: prev.sortOrder,
-          unit: targetUnit,
-        }));
+        setSelectedPrintUnit(targetUnit);
+        setTimelineScope('print');
+      } else {
+        setTimelineScope('all');
       }
-      setDesktopTimelineLayout('single');
       setSelectedEventId(eventId);
       setIsBoardDetailOpen(false);
       setIsMobileDetailOpen(true);
@@ -722,14 +831,16 @@ export default function App() {
           : undefined);
       setActiveTrickyTopic(null);
       setCramMode(false);
+      setFilters((prev) => ({
+        ...DEFAULT_FILTERS,
+        sortOrder: prev.sortOrder,
+      }));
       if (fallbackUnit) {
-        setFilters((prev) => ({
-          ...DEFAULT_FILTERS,
-          sortOrder: prev.sortOrder,
-          unit: fallbackUnit,
-        }));
+        setSelectedPrintUnit(fallbackUnit);
+        setTimelineScope('print');
+      } else {
+        setTimelineScope('all');
       }
-      setDesktopTimelineLayout('single');
       setIsBoardDetailOpen(false);
       setReturnBanner({
         from: 'flashcards',
@@ -759,17 +870,40 @@ export default function App() {
   };
 
   const handleSelectBoardEvent = (eventId: string) => {
+    if (isBoardDetailOpen && selectedEventId === eventId) {
+      handleClearSelection();
+      return;
+    }
     setSelectedEventId(eventId);
     setIsBoardDetailOpen(true);
   };
 
   const handleFocusSinglePrintFromBoard = (unitLabel: string) => {
     setActiveTrickyTopic(null);
-    setFilters((prev) => ({ ...prev, unit: unitLabel, search: '' }));
-    setDesktopTimelineLayout('single');
+    setFilters((prev) => ({ ...prev, search: '' }));
+    setSelectedPrintUnit(unitLabel);
+    setTimelineScope('print');
     setIsBoardDetailOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  const handleChangeTimelineScope = useCallback(
+    (nextScope: TimelineScope) => {
+      setTimelineScope(nextScope);
+      setIsBoardDetailOpen(false);
+      setIsMobileDetailOpen(false);
+      setSelectedEventId(null);
+      setActiveTrickyTopic(null);
+      if (
+        nextScope === 'print' &&
+        (!selectedPrintUnit || !availableUnits.includes(selectedPrintUnit)) &&
+        availableUnits.length > 0
+      ) {
+        setSelectedPrintUnit(availableUnits[0]);
+      }
+    },
+    [selectedPrintUnit, availableUnits]
+  );
 
   const handleChangeView = (nextView: ViewMode) => {
     setActiveView(nextView);
@@ -788,8 +922,9 @@ export default function App() {
     const targetUnit = target ? extractEventUnit(target) : null;
     if (targetUnit) {
       setActiveTrickyTopic(null);
-      setFilters((prev) => ({ ...prev, unit: targetUnit, search: '' }));
-      setDesktopTimelineLayout('single');
+      setFilters((prev) => ({ ...prev, search: '' }));
+      setSelectedPrintUnit(targetUnit);
+      setTimelineScope('print');
     }
     setSelectedEventId(eventId);
     setActiveView('timeline');
@@ -797,21 +932,25 @@ export default function App() {
   };
 
   const handleResetFilters = () => {
-    setFilters((prev) => ({
-      ...DEFAULT_FILTERS,
-      unit: prev.unit,
-    }));
+    setFilters(DEFAULT_FILTERS);
     setCramMode(false);
     setActiveTrickyTopic(null);
   };
 
   const handleSelectPrintUnit = useCallback((unit: string) => {
     setActiveTrickyTopic(null);
+    setSelectedEventId(null);
+    setIsMobileDetailOpen(false);
     setFilters((prev) => ({
       ...prev,
-      unit,
       search: '',
     }));
+    if (unit === 'all') {
+      setTimelineScope('all');
+    } else {
+      setSelectedPrintUnit(unit);
+      setTimelineScope('print');
+    }
   }, []);
 
   const handleAssignColor = (eventId: string, colorId: ColorId) => {
@@ -920,22 +1059,16 @@ export default function App() {
       setDatasetTitle(mode === 'merge' ? `${datasetTitle} + ${title}` : title);
     }
     const nextUnits = extractAvailableUnits(nextDb.events);
-    setFilters({
-      ...DEFAULT_FILTERS,
-      unit: nextUnits[0] ?? 'all',
-    });
+    setFilters(DEFAULT_FILTERS);
+    setSelectedPrintUnit(nextUnits[0] ?? '');
+    setTimelineScope('all');
     const nextPreset = resolvePresetUnits(PRINT_RELATION_PRESETS[0], nextUnits);
     setBoardUnits(
       nextPreset.length >= 2 ? nextPreset : nextUnits.slice(0, 3)
     );
     setCramMode(false);
     setActiveTrickyTopic(null);
-    const sorted = sortEventsChronologically(nextDb.events, 'asc');
-    setSelectedEventId(
-      typeof window !== 'undefined' && window.innerWidth >= 1024
-        ? sorted[0]?.id ?? null
-        : null
-    );
+    setSelectedEventId(null);
     setIsMobileDetailOpen(false);
     setIsPlacesDetailOpen(false);
     setIsBoardDetailOpen(false);
@@ -956,7 +1089,7 @@ export default function App() {
 
   const showDesktopMultiPrintBoard =
     activeView === 'timeline' &&
-    desktopTimelineLayout === 'board' &&
+    timelineScope === 'compare' &&
     availableUnits.length >= 2 &&
     filters.search.trim() === '' &&
     !activeTrickyTopic;
@@ -977,11 +1110,12 @@ export default function App() {
             totalCount={database.events.length}
             filteredCount={filteredEvents.length}
             activeView={activeView}
-            desktopTimelineLayout={desktopTimelineLayout}
-            onChangeDesktopTimelineLayout={(nextLayout) => {
-              setDesktopTimelineLayout(nextLayout);
-              setIsBoardDetailOpen(false);
-            }}
+            timelineScope={timelineScope}
+            onChangeTimelineScope={handleChangeTimelineScope}
+            selectedPrintUnit={selectedPrintUnit}
+            prevPrintUnit={prevPrintUnit}
+            nextPrintUnit={nextPrintUnit}
+            onSelectPrintUnit={handleSelectPrintUnit}
             groupMode={groupMode}
             onChangeGroupMode={setGroupMode}
             availableCategories={availableCategories}
@@ -1007,6 +1141,20 @@ export default function App() {
         )}
 
       <main
+        onClick={(e) => {
+          if (selectedEventId === null) return;
+          if (activeView !== 'timeline' && activeView !== 'places') return;
+          if (window.getSelection()?.toString()) return;
+          const target = e.target as HTMLElement | null;
+          if (
+            target?.closest(
+              'button, a, input, select, textarea, label, [role="button"], [role="dialog"], article, aside, [data-keep-selection]'
+            )
+          ) {
+            return;
+          }
+          handleClearSelection();
+        }}
         className={`flex-1 w-full mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 pb-24 md:py-6 ${
           showDesktopMultiPrintBoard ? 'max-w-[1440px]' : 'max-w-[1280px]'
         }`}
@@ -1154,7 +1302,7 @@ export default function App() {
                   revealedTermKeys={revealedTermKeys}
                   onToggleRevealTerm={handleToggleRevealTerm}
                   onSelectEvent={handleSelectEvent}
-                  onClearSelection={() => setSelectedEventId(null)}
+                  onClearSelection={handleClearSelection}
                   onOpenColorEdit={() => setIsColorEditOpen(true)}
                   onResetFilters={handleResetFilters}
                 />
@@ -1182,12 +1330,12 @@ export default function App() {
                   nextEventTitle={nextEvent?.title ?? null}
                   onSelectPrevEvent={
                     prevEvent
-                      ? () => setSelectedEventId(prevEvent.id)
+                      ? () => handleStepSelectedEvent(prevEvent.id)
                       : undefined
                   }
                   onSelectNextEvent={
                     nextEvent
-                      ? () => setSelectedEventId(nextEvent.id)
+                      ? () => handleStepSelectedEvent(nextEvent.id)
                       : undefined
                   }
                   onEditPersonPhoto={setEditingPersonName}
@@ -1201,7 +1349,8 @@ export default function App() {
                   onPreviewImage={(eventTitle, image) =>
                     setLightboxPreview({ eventTitle, image })
                   }
-                  onSelectEvent={setSelectedEventId}
+                  onSelectEvent={handleStepSelectedEvent}
+                  onClose={handleClearSelection}
                 />
               </aside>
             </div>
@@ -1253,7 +1402,7 @@ export default function App() {
           className="fixed inset-0 z-40 lg:hidden bg-[#1C1917]/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
           role="presentation"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setIsMobileDetailOpen(false);
+            if (e.target === e.currentTarget) handleClearSelection();
           }}
         >
           <div className="w-full sm:max-w-lg max-h-[88dvh] overflow-y-auto archival-scroll rounded-t-2xl sm:rounded-xl shadow-2xl bg-white pb-safe">
@@ -1274,10 +1423,14 @@ export default function App() {
               prevEventTitle={prevEvent?.title ?? null}
               nextEventTitle={nextEvent?.title ?? null}
               onSelectPrevEvent={
-                prevEvent ? () => setSelectedEventId(prevEvent.id) : undefined
+                prevEvent
+                  ? () => handleStepSelectedEvent(prevEvent.id)
+                  : undefined
               }
               onSelectNextEvent={
-                nextEvent ? () => setSelectedEventId(nextEvent.id) : undefined
+                nextEvent
+                  ? () => handleStepSelectedEvent(nextEvent.id)
+                  : undefined
               }
               onEditPersonPhoto={setEditingPersonName}
               onOpenAddImage={(eventId) =>
@@ -1290,8 +1443,8 @@ export default function App() {
               onPreviewImage={(eventTitle, image) =>
                 setLightboxPreview({ eventTitle, image })
               }
-              onSelectEvent={setSelectedEventId}
-              onCloseMobile={() => setIsMobileDetailOpen(false)}
+              onSelectEvent={handleStepSelectedEvent}
+              onCloseMobile={handleClearSelection}
             />
           </div>
         </div>
@@ -1306,7 +1459,7 @@ export default function App() {
           aria-label="出来事の詳細"
           data-testid="board-detail-drawer"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setIsBoardDetailOpen(false);
+            if (e.target === e.currentTarget) handleClearSelection();
           }}
         >
           <div className="w-full max-w-[460px] h-full bg-[#FBF9F5] border-l border-[#E6E0D6] shadow-2xl overflow-y-auto archival-scroll p-4">
@@ -1346,7 +1499,7 @@ export default function App() {
                   );
                 }
               }}
-              onClose={() => setIsBoardDetailOpen(false)}
+              onClose={handleClearSelection}
             />
           </div>
         </div>
@@ -1360,7 +1513,7 @@ export default function App() {
           aria-modal="true"
           aria-label="出来事の詳細"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setIsPlacesDetailOpen(false);
+            if (e.target === e.currentTarget) handleClearSelection();
           }}
         >
           <div className="w-full sm:max-w-[440px] max-h-[88dvh] sm:max-h-screen sm:h-full bg-[#FBF9F5] border-l border-[#E6E0D6] shadow-2xl overflow-y-auto archival-scroll p-3 sm:p-4 rounded-t-2xl sm:rounded-none pb-safe">
@@ -1381,10 +1534,14 @@ export default function App() {
               prevEventTitle={prevEvent?.title ?? null}
               nextEventTitle={nextEvent?.title ?? null}
               onSelectPrevEvent={
-                prevEvent ? () => setSelectedEventId(prevEvent.id) : undefined
+                prevEvent
+                  ? () => handleStepSelectedEvent(prevEvent.id)
+                  : undefined
               }
               onSelectNextEvent={
-                nextEvent ? () => setSelectedEventId(nextEvent.id) : undefined
+                nextEvent
+                  ? () => handleStepSelectedEvent(nextEvent.id)
+                  : undefined
               }
               onEditPersonPhoto={setEditingPersonName}
               onOpenAddImage={(eventId) =>
@@ -1397,8 +1554,8 @@ export default function App() {
               onPreviewImage={(eventTitle, image) =>
                 setLightboxPreview({ eventTitle, image })
               }
-              onSelectEvent={setSelectedEventId}
-              onClose={() => setIsPlacesDetailOpen(false)}
+              onSelectEvent={handleStepSelectedEvent}
+              onClose={handleClearSelection}
             />
           </div>
         </div>

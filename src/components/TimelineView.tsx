@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Palette,
   Star,
+  X,
 } from 'lucide-react';
 import { getPrintStoryForUnit } from '../data/printStories';
 import {
@@ -223,6 +224,64 @@ export function TimelineView({
 
   return (
     <div className="space-y-5 sm:space-y-6" data-testid="timeline-list">
+      {/* Calm Archival Full Timeline Header + Era Jump Strip (when viewing 全年表) */}
+      {!activePrintUnit && (
+        <header
+          data-testid="full-timeline-header"
+          className="pb-3.5 border-b border-[#D6CEBE] space-y-2.5"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <h1 className="text-lg sm:text-xl font-serif font-bold text-[#1C1917] leading-snug">
+              {events.length === allEvents.length
+                ? '全15プリント 通史年表'
+                : '絞り込み結果の通史年表'}
+            </h1>
+            <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums text-[#78716C]">
+              <span>{getDateSpan(events)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{events.length}件</span>
+            </div>
+          </div>
+
+          {groupMode === 'era' && sections.length >= 3 && (
+            <nav
+              aria-label="年代ジャンプ"
+              data-testid="era-jump-strip"
+              className="flex items-center gap-x-1.5 gap-y-1 flex-wrap text-xs text-[#57534E]"
+            >
+              <span className="text-[11px] text-[#78716C] mr-0.5 shrink-0">
+                年代へ:
+              </span>
+              {sections.map((section, idx) => (
+                <span key={section.key} className="inline-flex items-center gap-1.5">
+                  {idx > 0 && (
+                    <span className="text-[#D6CEBE]" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`era-jump-${idx}`}
+                    onClick={() => {
+                      const target = document.getElementById(
+                        `era-section-${idx}`
+                      );
+                      target?.scrollIntoView({
+                        behavior: 'smooth',
+                        block: 'start',
+                      });
+                    }}
+                    className="font-mono tabular-nums text-[#44403C] hover:text-[#9A3412] hover:underline underline-offset-4 py-0.5 transition-colors whitespace-nowrap"
+                  >
+                    {section.title}
+                  </button>
+                </span>
+              ))}
+            </nav>
+          )}
+        </header>
+      )}
+
       {/* Focused Editorial Print Header (when studying a single print) */}
       {activePrintUnit && activePrintMeta && (
         <header
@@ -351,23 +410,37 @@ export function TimelineView({
           );
         })()}
 
-      {/* Quiet Selection Context Bar (only when a card is actively focused with related links) */}
-      {selectedEvent && visibleRelatedCount > 0 && (
+      {/* Quiet Selection Context Bar (whenever an event is selected) */}
+      {selectedEvent && (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#F5F8FF] border border-[#BFDBFE] rounded-lg text-xs text-[#1E3A8A]"
+          className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg text-xs border ${
+            visibleRelatedCount > 0
+              ? 'bg-[#F5F8FF] border-[#BFDBFE] text-[#1E3A8A]'
+              : 'bg-[#F4F0E8]/85 border-[#D6CEBE] text-[#44403C]'
+          }`}
           data-testid="timeline-focus-banner"
         >
-          <span>
-            「{selectedEvent.title}」と関連する {visibleRelatedCount}
-            件を強調中
+          <span className="truncate min-w-0">
+            <strong className="font-semibold text-[#1C1917]">選択中:</strong>{' '}
+            {selectedEvent.title}
+            {visibleRelatedCount > 0 && (
+              <span className="ml-1.5 text-[#1D4ED8] font-medium">
+                （関連 {visibleRelatedCount}件を強調）
+              </span>
+            )}
           </span>
           {onClearSelection && (
             <button
               type="button"
               onClick={onClearSelection}
-              className="font-medium underline underline-offset-2 shrink-0"
+              data-testid="timeline-clear-selection"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/85 border border-[#D6CEBE] text-[#44403C] hover:border-[#1C1917] hover:text-[#1C1917] font-medium transition-colors shrink-0"
             >
-              解除
+              <X className="w-3 h-3" aria-hidden="true" />
+              <span>選択解除</span>
+              <span className="hidden sm:inline font-mono text-[10px] text-[#78716C]">
+                Esc
+              </span>
             </button>
           )}
         </div>
@@ -389,13 +462,17 @@ export function TimelineView({
         </div>
       )}
 
-      {sections.map((section) => {
+      {sections.map((section, sectionIdx) => {
+        const sectionId =
+          !activePrintUnit && groupMode === 'era'
+            ? `era-section-${sectionIdx}`
+            : `timeline-section-${encodeURIComponent(section.key)}`;
         return (
           <section
             key={section.key}
-            id={`timeline-section-${encodeURIComponent(section.key)}`}
+            id={sectionId}
             aria-label={section.title}
-            className="scroll-mt-20"
+            className="scroll-mt-24"
           >
             {/* Section Header (only in Full Range view) */}
             {!section.hideHeader && (
@@ -537,9 +614,9 @@ export function TimelineView({
                       onClick={() => onSelectEvent(ev.id)}
                       onKeyDown={handleCardKeyDown}
                       aria-pressed={isSelected}
-                      className={`flex-1 min-w-0 text-left cursor-pointer transition-colors duration-150 rounded-xl sm:rounded-lg px-4 py-3.5 sm:px-5 sm:py-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917] ${
+                      className={`flex-1 min-w-0 text-left cursor-pointer transition-all duration-150 rounded-xl sm:rounded-lg px-4 py-3.5 sm:px-5 sm:py-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917] ${
                         isSelected
-                          ? 'bg-white border border-[#1C1917] shadow-xs'
+                          ? 'bg-[#FFFDF9] border border-[#9A3412] ring-2 ring-[#9A3412]/15 shadow-xs'
                           : isRelated
                             ? 'bg-[#F5F8FF] border border-[#93C5FD] hover:border-[#1D4ED8]'
                             : 'bg-white border border-[#E6E0D6] hover:border-[#B8AFA0]'
@@ -549,7 +626,7 @@ export function TimelineView({
                           ? {
                               backgroundColor: colorDef.surfaceHex,
                               borderColor: isSelected
-                                ? '#1C1917'
+                                ? '#9A3412'
                                 : colorDef.borderHex,
                             }
                           : undefined
@@ -568,7 +645,7 @@ export function TimelineView({
                             ·
                           </span>
                           <NotationStamp kind={eventKind} size="xs" />
-                          {!activePrintUnit && unitMeta && (
+                          {!activePrintUnit && unitMeta && unitLabel && (
                             <>
                               <span
                                 className="text-[#D6CEBE]"
@@ -576,16 +653,40 @@ export function TimelineView({
                               >
                                 ·
                               </span>
-                              <span className="text-[11px] text-[#78716C] truncate min-w-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectPrintUnit(unitLabel);
+                                }}
+                                title={`「${unitMeta.title}」のプリント別年表を開く`}
+                                className="text-[11px] text-[#78716C] hover:text-[#9A3412] hover:underline underline-offset-2 truncate min-w-0 transition-colors"
+                              >
                                 {unitMeta.number
                                   ? `${unitMeta.number} ${unitMeta.shortTitle}`
                                   : unitMeta.shortTitle}
-                              </span>
+                              </button>
                             </>
                           )}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {isSelected && onClearSelection && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClearSelection();
+                              }}
+                              data-testid={`deselect-card-${ev.id}`}
+                              aria-label={`${ev.title}の選択を解除`}
+                              title="クリックで選択を解除"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[11px] font-medium text-[#9A3412] bg-[#FEF3C7]/45 hover:bg-[#9A3412] hover:text-[#FBF9F5] rounded transition-colors"
+                            >
+                              <span>選択中</span>
+                              <X className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          )}
                           {ev.importance === 3 && (
                             <Star
                               className="w-3.5 h-3.5 fill-[#9A3412] text-[#9A3412]"

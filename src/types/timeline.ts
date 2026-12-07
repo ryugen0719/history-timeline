@@ -101,6 +101,7 @@ export type ViewMode =
   | 'mastery';
 export type SortOrder = 'asc' | 'desc';
 export type TimelineGroupMode = 'unit' | 'era' | 'color';
+export type TimelineScope = 'all' | 'print' | 'compare';
 
 export type AssignedColorId =
   | 'vermilion'
