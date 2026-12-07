@@ -711,29 +711,66 @@ export function filterEvents(
       return false;
     }
     if (filters.color !== 'all') {
-      const assigned = eventColors[ev.id] ?? 'none';
+      const assigned =
+        eventColors[ev.id] ??
+        (ev.step_meta ? eventColors[ev.step_meta.parentEventId] : undefined) ??
+        'none';
       if (assigned !== filters.color) {
         return false;
       }
     }
     if (!query) return true;
 
-    const haystack = [
-      ev.id,
-      ev.date,
-      ev.title,
-      ev.description,
-      ev.source,
-      ev.unit ?? '',
-      ...ev.people,
-      ...ev.places,
-      ...ev.causes,
-      ...ev.consequences,
-      ...(ev.key_terms ?? []),
-      ...(ev.flow_steps ?? []).flatMap((s) => [s.date, s.title, s.detail ?? '']),
-    ]
-      .join(' ')
-      .toLowerCase();
+    const notationParts: string[] = [];
+    if (ev.war) {
+      notationParts.push(ev.war.sideA, ev.war.sideB, ev.war.resultNote ?? '');
+    }
+    if (ev.treaty) {
+      notationParts.push(ev.treaty.parties, ev.treaty.terms);
+    }
+    if (ev.alliance) {
+      notationParts.push(...ev.alliance.members, ev.alliance.purpose ?? '');
+    }
+    if (ev.conference) {
+      notationParts.push(ev.conference.venue ?? '', ev.conference.outcome);
+    }
+
+    const haystack = ev.step_meta
+      ? [
+          ev.id,
+          ev.step_meta.parentEventId,
+          ev.date,
+          ev.title,
+          ev.description,
+          ev.source,
+          ev.unit ?? '',
+          ...ev.people,
+          ...ev.places,
+          ...notationParts,
+        ]
+          .join(' ')
+          .toLowerCase()
+      : [
+          ev.id,
+          ev.date,
+          ev.title,
+          ev.description,
+          ev.source,
+          ev.unit ?? '',
+          ...ev.people,
+          ...ev.places,
+          ...ev.causes,
+          ...ev.consequences,
+          ...(ev.key_terms ?? []),
+          ...notationParts,
+          ...(ev.flow_steps ?? []).flatMap((s) => [
+            s.date,
+            s.title,
+            s.detail ?? '',
+          ]),
+        ]
+          .join(' ')
+          .toLowerCase();
 
     return haystack.includes(query);
   });
@@ -820,7 +857,10 @@ export function groupEventsByColor(
 ): ColorGroup[] {
   const buckets = new Map<AssignedColorId | 'none', HistoricalEvent[]>();
   for (const ev of events) {
-    const colorId = eventColors[ev.id] ?? 'none';
+    const colorId =
+      eventColors[ev.id] ??
+      (ev.step_meta ? eventColors[ev.step_meta.parentEventId] : undefined) ??
+      'none';
     const list = buckets.get(colorId) ?? [];
     list.push(ev);
     buckets.set(colorId, list);
@@ -963,7 +1003,9 @@ export function countEventsByColor(
   let assignedTotal = 0;
 
   for (const ev of events) {
-    const colorId = eventColors[ev.id];
+    const colorId =
+      eventColors[ev.id] ??
+      (ev.step_meta ? eventColors[ev.step_meta.parentEventId] : undefined);
     if (colorId && colorId in byColor) {
       byColor[colorId] += 1;
       assignedTotal += 1;
@@ -1001,17 +1043,24 @@ export function findConnectedEvents(
   explicitRelated: HistoricalEvent[];
   reverseRelated: HistoricalEvent[];
 } {
+  const targetCanonicalId = target.step_meta?.parentEventId ?? target.id;
   const byId = new Map(allEvents.map((e) => [e.id, e]));
   const explicitRelated = target.related_events
     .map((id) => byId.get(id))
-    .filter((e): e is HistoricalEvent => e !== undefined && e.id !== target.id);
+    .filter(
+      (e): e is HistoricalEvent =>
+        e !== undefined &&
+        e.id !== target.id &&
+        (e.step_meta?.parentEventId ?? e.id) !== targetCanonicalId
+    );
 
   const explicitIds = new Set(explicitRelated.map((e) => e.id));
   const reverseRelated = allEvents.filter(
     (e) =>
       e.id !== target.id &&
+      (e.step_meta?.parentEventId ?? e.id) !== targetCanonicalId &&
       !explicitIds.has(e.id) &&
-      e.related_events.includes(target.id)
+      e.related_events.includes(targetCanonicalId)
   );
 
   return { explicitRelated, reverseRelated };

@@ -47,6 +47,7 @@ import {
   type PersonProfile,
   type PersonProfilesMap,
   type TimelineFilters,
+  type TimelineGranularity,
   type TimelineGroupMode,
   type TimelineScope,
   type ViewMode,
@@ -63,6 +64,13 @@ import {
   STORAGE_KEY_REVIEWED_UNITS,
   type QuizSessionRecord,
 } from './utils/flashcardTimelineMatch';
+import {
+  buildStepEventId,
+  decomposeEventsToStepEvents,
+  getCanonicalEventId,
+  mapSelectionAcrossGranularity,
+  parseStepEventId,
+} from './utils/stepDecomposition';
 import {
   autoAssignColorsByCategory,
   autoAssignColorsByImportance,
@@ -91,6 +99,7 @@ const STORAGE_KEY_DEFAULT_VERSION =
   'history_timeline_archive_default_version_v1';
 const STORAGE_KEY_ACTIVE_UNIT = 'history_timeline_archive_active_unit_v1';
 const STORAGE_KEY_TIMELINE_SCOPE = 'chrononote_timeline_scope_v2';
+const STORAGE_KEY_GRANULARITY = 'chrononote_timeline_granularity_v1';
 
 const DEFAULT_FILTERS: TimelineFilters = {
   search: '',
@@ -156,6 +165,18 @@ export default function App() {
     }
     return 'all';
   });
+  const [timelineGranularity, setTimelineGranularity] =
+    useState<TimelineGranularity>(() => {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY_GRANULARITY);
+        if (saved === 'steps' || saved === 'flows') {
+          return saved;
+        }
+      } catch {
+        // Ignore storage read errors
+      }
+      return 'steps';
+    });
   const [groupMode, setGroupMode] = useState<TimelineGroupMode>('era');
   const [selectedPrintUnit, setSelectedPrintUnit] = useState<string>(() => {
     const units = extractAvailableUnits(initial.db.events);
@@ -318,6 +339,14 @@ export default function App() {
 
   useEffect(() => {
     try {
+      localStorage.setItem(STORAGE_KEY_GRANULARITY, timelineGranularity);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [timelineGranularity]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(STORAGE_KEY_PEOPLE, JSON.stringify(personProfiles));
     } catch {
       // Ignore storage quota errors
@@ -443,11 +472,26 @@ export default function App() {
     };
   }, [filters, cramMode, timelineScope, selectedPrintUnit, activeTrickyTopic]);
 
+  const decomposedStepEvents = useMemo(
+    () => decomposeEventsToStepEvents(database.events),
+    [database.events]
+  );
+
+  const timelineSourceEvents = useMemo(
+    () =>
+      activeView === 'timeline' && timelineGranularity === 'steps'
+        ? decomposedStepEvents
+        : database.events,
+    [activeView, timelineGranularity, decomposedStepEvents, database.events]
+  );
+
   const baseEventsForFiltering = useMemo(() => {
-    if (!activeTrickyTopic) return database.events;
+    if (!activeTrickyTopic) return timelineSourceEvents;
     const idSet = new Set(activeTrickyTopic.eventIds);
-    return database.events.filter((ev) => idSet.has(ev.id));
-  }, [database.events, activeTrickyTopic]);
+    return timelineSourceEvents.filter((ev) =>
+      idSet.has(getCanonicalEventId(ev))
+    );
+  }, [timelineSourceEvents, activeTrickyTopic]);
 
   const eventsBeforeColorFilter = useMemo(
     () =>
@@ -473,11 +517,11 @@ export default function App() {
   const boardFilteredEvents = useMemo(
     () =>
       filterEvents(
-        database.events,
+        timelineSourceEvents,
         { ...effectiveFilters, unit: 'all' },
         eventColors
       ),
-    [database.events, effectiveFilters, eventColors]
+    [timelineSourceEvents, effectiveFilters, eventColors]
   );
 
   // Keep selection aligned with current filtered results without auto-selecting/dimming cards
@@ -589,10 +633,22 @@ export default function App() {
   const selectedEvent = useMemo(
     () =>
       selectedEventId
-        ? database.events.find((e) => e.id === selectedEventId) ?? null
+        ? timelineSourceEvents.find((e) => e.id === selectedEventId) ??
+          database.events.find((e) => e.id === selectedEventId) ??
+          null
         : null,
-    [database.events, selectedEventId]
+    [timelineSourceEvents, database.events, selectedEventId]
   );
+
+  const selectedCanonicalEvent = useMemo(() => {
+    if (!selectedEvent) return null;
+    if (!selectedEvent.step_meta) return selectedEvent;
+    return (
+      database.events.find(
+        (e) => e.id === selectedEvent.step_meta!.parentEventId
+      ) ?? selectedEvent
+    );
+  }, [selectedEvent, database.events]);
 
   const selectedEventIndex = useMemo(() => {
     if (!selectedEvent) return -1;
@@ -608,10 +664,65 @@ export default function App() {
 
   const handleStepSelectedEvent = useCallback(
     (eventId: string) => {
-      setSelectedEventId(eventId);
-      scrollCardIntoView(eventId);
+      let resolvedId = eventId;
+      if (
+        activeView === 'timeline' &&
+        timelineGranularity === 'steps' &&
+        !parseStepEventId(eventId)
+      ) {
+        resolvedId =
+          mapSelectionAcrossGranularity(eventId, 'steps', database.events) ??
+          eventId;
+      }
+      if (activeView === 'timeline' && timelineScope === 'print') {
+        const canonicalId =
+          parseStepEventId(resolvedId)?.parentEventId ?? resolvedId;
+        const targetParent = database.events.find((e) => e.id === canonicalId);
+        const targetUnit = targetParent ? extractEventUnit(targetParent) : null;
+        if (targetUnit && targetUnit !== selectedPrintUnit) {
+          setSelectedPrintUnit(targetUnit);
+        }
+      }
+      setSelectedEventId(resolvedId);
+      scrollCardIntoView(resolvedId);
     },
-    [scrollCardIntoView]
+    [
+      activeView,
+      timelineGranularity,
+      timelineScope,
+      selectedPrintUnit,
+      database.events,
+      scrollCardIntoView,
+    ]
+  );
+
+  const handleSelectStepInDetail = useCallback(
+    (parentEventId: string, stepIndex: number) => {
+      const targetStepId = buildStepEventId(parentEventId, stepIndex);
+      if (timelineGranularity !== 'steps') {
+        setTimelineGranularity('steps');
+      }
+      setSelectedEventId(targetStepId);
+      scrollCardIntoView(targetStepId);
+    },
+    [timelineGranularity, scrollCardIntoView]
+  );
+
+  const handleChangeTimelineGranularity = useCallback(
+    (next: TimelineGranularity) => {
+      if (next === timelineGranularity) return;
+      const mappedId = mapSelectionAcrossGranularity(
+        selectedEventId,
+        next,
+        database.events
+      );
+      setTimelineGranularity(next);
+      setSelectedEventId(mappedId);
+      if (mappedId) {
+        scrollCardIntoView(mappedId);
+      }
+    },
+    [timelineGranularity, selectedEventId, database.events, scrollCardIntoView]
   );
 
   // Global keyboard shortcuts for effortless selection & deselection
@@ -718,16 +829,27 @@ export default function App() {
     setCramMode((prev) => !prev);
   }, []);
 
-  const handleFocusTrickyTopic = useCallback((topic: ExamTrickyTopic) => {
-    setActiveTrickyTopic(topic);
-    setFilters(DEFAULT_FILTERS);
-    setCramMode(false);
-    setActiveView('timeline');
-    if (topic.eventIds[0]) {
-      setSelectedEventId(topic.eventIds[0]);
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const handleFocusTrickyTopic = useCallback(
+    (topic: ExamTrickyTopic) => {
+      setActiveTrickyTopic(topic);
+      setFilters(DEFAULT_FILTERS);
+      setCramMode(false);
+      setActiveView('timeline');
+      if (topic.eventIds[0]) {
+        const nextId =
+          timelineGranularity === 'steps'
+            ? mapSelectionAcrossGranularity(
+                topic.eventIds[0],
+                'steps',
+                database.events
+              )
+            : topic.eventIds[0];
+        setSelectedEventId(nextId);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [timelineGranularity, database.events]
+  );
 
   const handleJumpToFlashcardsUnit = useCallback((unit: string) => {
     setPendingFlashcardUnit({ unit, nonce: Date.now() });
@@ -782,9 +904,11 @@ export default function App() {
     (
       eventId: string,
       from: 'flashcards' | 'mastery',
-      contextNote?: string
+      contextNote?: string,
+      preferredStepIndex?: number
     ) => {
-      const target = database.events.find((e) => e.id === eventId);
+      const canonicalId = parseStepEventId(eventId)?.parentEventId ?? eventId;
+      const target = database.events.find((e) => e.id === canonicalId);
       const targetUnit = target ? extractEventUnit(target) : null;
       setActiveTrickyTopic(null);
       setCramMode(false);
@@ -798,7 +922,25 @@ export default function App() {
       } else {
         setTimelineScope('all');
       }
-      setSelectedEventId(eventId);
+      let resolvedId = canonicalId;
+      if (timelineGranularity === 'steps') {
+        const stepCount = target?.flow_steps?.length ?? 0;
+        if (
+          typeof preferredStepIndex === 'number' &&
+          preferredStepIndex >= 0 &&
+          preferredStepIndex < stepCount
+        ) {
+          resolvedId = buildStepEventId(canonicalId, preferredStepIndex);
+        } else {
+          resolvedId =
+            mapSelectionAcrossGranularity(
+              canonicalId,
+              'steps',
+              database.events
+            ) ?? canonicalId;
+        }
+      }
+      setSelectedEventId(resolvedId);
       setIsBoardDetailOpen(false);
       setIsMobileDetailOpen(true);
       setReturnBanner({
@@ -809,17 +951,30 @@ export default function App() {
       setActiveView('timeline');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [database.events]
+    [database.events, timelineGranularity]
   );
 
   const handleInspectFlashcardInTimeline = useCallback(
     (card: Flashcard) => {
       const matched = findMatchingTimelineEvent(card, database.events);
       if (matched) {
+        const backTerm = card.back.trim();
+        let matchedStepIdx: number | undefined;
+        if (backTerm && matched.flow_steps && matched.flow_steps.length > 0) {
+          const foundIdx = matched.flow_steps.findIndex(
+            (s) =>
+              s.title.includes(backTerm) ||
+              (s.detail?.includes(backTerm) ?? false)
+          );
+          if (foundIdx >= 0) {
+            matchedStepIdx = foundIdx;
+          }
+        }
         handleJumpToTimelineEvent(
           matched.id,
           'flashcards',
-          `一問一答 No.${card.number}「${card.back}」`
+          `一問一答 No.${card.number}「${card.back}」`,
+          matchedStepIdx
         );
         return;
       }
@@ -908,6 +1063,12 @@ export default function App() {
   const handleChangeView = (nextView: ViewMode) => {
     setActiveView(nextView);
     setReturnBanner(null);
+    if (nextView === 'places' && selectedEventId) {
+      const parsed = parseStepEventId(selectedEventId);
+      if (parsed) {
+        setSelectedEventId(parsed.parentEventId);
+      }
+    }
     if (nextView !== 'places') {
       setIsPlacesDetailOpen(false);
     }
@@ -918,7 +1079,8 @@ export default function App() {
   };
 
   const handleJumpToEventFromPeople = (eventId: string) => {
-    const target = database.events.find((e) => e.id === eventId);
+    const canonicalId = parseStepEventId(eventId)?.parentEventId ?? eventId;
+    const target = database.events.find((e) => e.id === canonicalId);
     const targetUnit = target ? extractEventUnit(target) : null;
     if (targetUnit) {
       setActiveTrickyTopic(null);
@@ -926,7 +1088,15 @@ export default function App() {
       setSelectedPrintUnit(targetUnit);
       setTimelineScope('print');
     }
-    setSelectedEventId(eventId);
+    const resolvedId =
+      timelineGranularity === 'steps'
+        ? mapSelectionAcrossGranularity(
+            canonicalId,
+            'steps',
+            database.events
+          ) ?? canonicalId
+        : canonicalId;
+    setSelectedEventId(resolvedId);
     setActiveView('timeline');
     setIsMobileDetailOpen(true);
   };
@@ -954,12 +1124,13 @@ export default function App() {
   }, []);
 
   const handleAssignColor = (eventId: string, colorId: ColorId) => {
+    const canonicalId = parseStepEventId(eventId)?.parentEventId ?? eventId;
     setEventColors((prev) => {
       const next = { ...prev };
       if (colorId === 'none') {
-        delete next[eventId];
+        delete next[canonicalId];
       } else {
-        next[eventId] = colorId;
+        next[canonicalId] = colorId;
       }
       return next;
     });
@@ -1041,7 +1212,8 @@ export default function App() {
   };
 
   const handleRemoveEventImage = (eventId: string, imageId: string) => {
-    setEventImages((prev) => removeEventImage(prev, eventId, imageId));
+    const canonicalId = parseStepEventId(eventId)?.parentEventId ?? eventId;
+    setEventImages((prev) => removeEventImage(prev, canonicalId, imageId));
   };
 
   const handleApplyDatabase = (
@@ -1107,11 +1279,12 @@ export default function App() {
         activeView !== 'mastery' && (
           <FilterToolbar
             datasetTitle={datasetTitle}
-            totalCount={database.events.length}
+            totalCount={timelineSourceEvents.length}
             filteredCount={filteredEvents.length}
             activeView={activeView}
             timelineScope={timelineScope}
             onChangeTimelineScope={handleChangeTimelineScope}
+            timelineGranularity={timelineGranularity}
             selectedPrintUnit={selectedPrintUnit}
             prevPrintUnit={prevPrintUnit}
             nextPrintUnit={nextPrintUnit}
@@ -1252,6 +1425,8 @@ export default function App() {
                   availableUnits={availableUnits}
                   boardUnits={boardUnits}
                   onChangeBoardUnits={setBoardUnits}
+                  timelineGranularity={timelineGranularity}
+                  onChangeTimelineGranularity={handleChangeTimelineGranularity}
                   selectedEventId={
                     isBoardDetailOpen ? selectedEvent?.id ?? null : null
                   }
@@ -1283,8 +1458,11 @@ export default function App() {
                 <TimelineView
                   events={filteredEvents}
                   allEvents={database.events}
+                  totalUnfilteredCount={timelineSourceEvents.length}
                   selectedEventId={selectedEvent?.id ?? null}
                   groupMode={groupMode}
+                  timelineGranularity={timelineGranularity}
+                  onChangeTimelineGranularity={handleChangeTimelineGranularity}
                   activePrintUnit={activePrintUnit}
                   prevPrintUnit={prevPrintUnit}
                   nextPrintUnit={nextPrintUnit}
@@ -1320,7 +1498,9 @@ export default function App() {
                   colorLabels={colorLabels}
                   personProfiles={personProfiles}
                   eventImages={
-                    selectedEvent ? eventImages[selectedEvent.id] ?? [] : []
+                    selectedEvent
+                      ? eventImages[getCanonicalEventId(selectedEvent)] ?? []
+                      : []
                   }
                   redSheetMode={redSheetMode}
                   revealedTermKeys={revealedTermKeys}
@@ -1338,12 +1518,21 @@ export default function App() {
                       ? () => handleStepSelectedEvent(nextEvent.id)
                       : undefined
                   }
+                  onSelectStep={handleSelectStepInDetail}
                   onEditPersonPhoto={setEditingPersonName}
                   onOpenAddImage={(eventId) =>
-                    setImageModalTarget({ eventId, image: null })
+                    setImageModalTarget({
+                      eventId:
+                        parseStepEventId(eventId)?.parentEventId ?? eventId,
+                      image: null,
+                    })
                   }
                   onEditImage={(eventId, image) =>
-                    setImageModalTarget({ eventId, image })
+                    setImageModalTarget({
+                      eventId:
+                        parseStepEventId(eventId)?.parentEventId ?? eventId,
+                      image,
+                    })
                   }
                   onRemoveImage={handleRemoveEventImage}
                   onPreviewImage={(eventTitle, image) =>
@@ -1415,7 +1604,9 @@ export default function App() {
               eventColors={eventColors}
               colorLabels={colorLabels}
               personProfiles={personProfiles}
-              eventImages={eventImages[selectedEvent.id] ?? []}
+              eventImages={
+                eventImages[getCanonicalEventId(selectedEvent)] ?? []
+              }
               redSheetMode={redSheetMode}
               revealedTermKeys={revealedTermKeys}
               onToggleRevealTerm={handleToggleRevealTerm}
@@ -1432,12 +1623,19 @@ export default function App() {
                   ? () => handleStepSelectedEvent(nextEvent.id)
                   : undefined
               }
+              onSelectStep={handleSelectStepInDetail}
               onEditPersonPhoto={setEditingPersonName}
               onOpenAddImage={(eventId) =>
-                setImageModalTarget({ eventId, image: null })
+                setImageModalTarget({
+                  eventId: parseStepEventId(eventId)?.parentEventId ?? eventId,
+                  image: null,
+                })
               }
               onEditImage={(eventId, image) =>
-                setImageModalTarget({ eventId, image })
+                setImageModalTarget({
+                  eventId: parseStepEventId(eventId)?.parentEventId ?? eventId,
+                  image,
+                })
               }
               onRemoveImage={handleRemoveEventImage}
               onPreviewImage={(eventTitle, image) =>
@@ -1469,25 +1667,46 @@ export default function App() {
               eventColors={eventColors}
               colorLabels={colorLabels}
               personProfiles={personProfiles}
-              eventImages={eventImages[selectedEvent.id] ?? []}
+              eventImages={
+                eventImages[getCanonicalEventId(selectedEvent)] ?? []
+              }
               redSheetMode={redSheetMode}
               revealedTermKeys={revealedTermKeys}
               onToggleRevealTerm={handleToggleRevealTerm}
               onJumpToFlashcardsUnit={handleJumpToFlashcardsUnit}
+              onSelectStep={handleSelectStepInDetail}
               onEditPersonPhoto={setEditingPersonName}
               onOpenAddImage={(eventId) =>
-                setImageModalTarget({ eventId, image: null })
+                setImageModalTarget({
+                  eventId: parseStepEventId(eventId)?.parentEventId ?? eventId,
+                  image: null,
+                })
               }
               onEditImage={(eventId, image) =>
-                setImageModalTarget({ eventId, image })
+                setImageModalTarget({
+                  eventId: parseStepEventId(eventId)?.parentEventId ?? eventId,
+                  image,
+                })
               }
               onRemoveImage={handleRemoveEventImage}
               onPreviewImage={(eventTitle, image) =>
                 setLightboxPreview({ eventTitle, image })
               }
               onSelectEvent={(nextId) => {
-                setSelectedEventId(nextId);
-                const nextEv = database.events.find((e) => e.id === nextId);
+                const resolvedId =
+                  timelineGranularity === 'steps' && !parseStepEventId(nextId)
+                    ? mapSelectionAcrossGranularity(
+                        nextId,
+                        'steps',
+                        database.events
+                      ) ?? nextId
+                    : nextId;
+                setSelectedEventId(resolvedId);
+                const canonicalId =
+                  parseStepEventId(resolvedId)?.parentEventId ?? resolvedId;
+                const nextEv = database.events.find(
+                  (e) => e.id === canonicalId
+                );
                 const nextUnit = nextEv ? extractEventUnit(nextEv) : null;
                 if (nextUnit && !boardUnits.includes(nextUnit)) {
                   const nextBoard =
@@ -1619,7 +1838,7 @@ export default function App() {
       <ColorEditModal
         isOpen={isColorEditOpen}
         events={database.events}
-        selectedEvent={selectedEvent}
+        selectedEvent={selectedCanonicalEvent}
         eventColors={eventColors}
         colorLabels={colorLabels}
         onAssignColor={handleAssignColor}

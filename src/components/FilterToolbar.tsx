@@ -24,6 +24,7 @@ import {
   type ColorLabelsMap,
   type EventCategory,
   type TimelineFilters,
+  type TimelineGranularity,
   type TimelineGroupMode,
   type TimelineScope,
   type ViewMode,
@@ -46,6 +47,7 @@ interface FilterToolbarProps {
   activeView: ViewMode;
   timelineScope: TimelineScope;
   onChangeTimelineScope: (scope: TimelineScope) => void;
+  timelineGranularity?: TimelineGranularity;
   selectedPrintUnit: string;
   prevPrintUnit: string | null;
   nextPrintUnit: string | null;
@@ -80,6 +82,7 @@ export function FilterToolbar({
   activeView,
   timelineScope,
   onChangeTimelineScope,
+  timelineGranularity = 'steps',
   selectedPrintUnit,
   prevPrintUnit,
   nextPrintUnit,
@@ -167,7 +170,11 @@ export function FilterToolbar({
   const activeToolCount =
     (redSheetMode ? 1 : 0) +
     (cramMode ? 1 : 0) +
-    (activeView === 'timeline' && expandAllFlows ? 1 : 0) +
+    (activeView === 'timeline' &&
+    timelineGranularity === 'flows' &&
+    expandAllFlows
+      ? 1
+      : 0) +
     (activeTrickyTitle ? 1 : 0) +
     (filters.category !== 'all' ? 1 : 0) +
     (filters.color !== 'all' ? 1 : 0) +
@@ -506,7 +513,7 @@ export function FilterToolbar({
                               最重要のみに絞る（★3）
                             </span>
                             <span className="block text-[11px] text-[#78716C]">
-                              テスト直前に核となる24件へ集中
+                              テスト直前に最重要（★3）へ集中
                             </span>
                           </span>
                         </span>
@@ -519,7 +526,8 @@ export function FilterToolbar({
                         </span>
                       </button>
 
-                      {activeView === 'timeline' && (
+                      {activeView === 'timeline' &&
+                        timelineGranularity === 'flows' && (
                         <button
                           type="button"
                           onClick={onToggleExpandAllFlows}

@@ -29,6 +29,7 @@ import {
   type ColorLabelsMap,
   type EventColorsMap,
   type HistoricalEvent,
+  type TimelineGranularity,
 } from '../types/timeline';
 import {
   buildFlowKindChain,
@@ -36,6 +37,11 @@ import {
   resolveEventNotationKind,
   resolveStepNotationKind,
 } from '../utils/eventNotation';
+import {
+  findSameFlowSiblingIds,
+  getCanonicalEventId,
+  resolveEventColorId,
+} from '../utils/stepDecomposition';
 import {
   extractEventUnit,
   findConnectedEvents,
@@ -58,6 +64,8 @@ interface PrintBoardViewProps {
   availableUnits: string[];
   boardUnits: string[];
   onChangeBoardUnits: (units: string[]) => void;
+  timelineGranularity: TimelineGranularity;
+  onChangeTimelineGranularity: (next: TimelineGranularity) => void;
   selectedEventId: string | null;
   eventColors: EventColorsMap;
   colorLabels: ColorLabelsMap;
@@ -113,6 +121,8 @@ export function PrintBoardView({
   availableUnits,
   boardUnits,
   onChangeBoardUnits,
+  timelineGranularity,
+  onChangeTimelineGranularity,
   selectedEventId,
   eventColors,
   colorLabels,
@@ -181,11 +191,9 @@ export function PrintBoardView({
 
   // Events per column (filtered by cram/category/color, partitioned by each column's unit)
   const columns = useMemo(() => {
-    const filteredIds = new Set(filteredEvents.map((e) => e.id));
-    const sourceEvents = allEvents.filter((e) => filteredIds.has(e.id));
     return boardUnits.map((unitLabel) => {
       const unitEvents = sortEventsChronologically(
-        sourceEvents.filter((ev) => extractEventUnit(ev) === unitLabel),
+        filteredEvents.filter((ev) => extractEventUnit(ev) === unitLabel),
         'asc'
       );
       return {
@@ -195,7 +203,7 @@ export function PrintBoardView({
         dateSpan: getColumnDateSpan(unitEvents),
       };
     });
-  }, [allEvents, filteredEvents, boardUnits]);
+  }, [filteredEvents, boardUnits]);
 
   // Synchronized horizontal chronological rows across all displayed print columns
   const { rows: synchronizedRows, columnBounds } = useMemo(
@@ -218,6 +226,21 @@ export function PrintBoardView({
     return map;
   }, [synchronizedRows]);
 
+  // Canonical parent ID -> representative visible board entry (first step in chronological order)
+  const visibleByCanonicalId = useMemo(() => {
+    const map = new Map<
+      string,
+      { event: HistoricalEvent; colIdx: number; rowIdx: number }[]
+    >();
+    for (const entry of visibleEventMap.values()) {
+      const cid = getCanonicalEventId(entry.event);
+      const list = map.get(cid) ?? [];
+      list.push(entry);
+      map.set(cid, list);
+    }
+    return map;
+  }, [visibleEventMap]);
+
   // Precompute cross-print links for each visible event
   const crossPrintLinksByEvent = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -228,8 +251,8 @@ export function PrintBoardView({
       );
       const linkedUnitNums = new Set<string>();
       for (const rel of [...explicitRelated, ...reverseRelated]) {
-        const entry = visibleEventMap.get(rel.id);
-        if (entry && entry.colIdx !== colIdx) {
+        const targetEntries = visibleByCanonicalId.get(rel.id) ?? [];
+        if (targetEntries.some((entry) => entry.colIdx !== colIdx)) {
           const relUnit = extractEventUnit(rel);
           if (relUnit) {
             const meta = parseUnitMeta(relUnit);
@@ -244,22 +267,23 @@ export function PrintBoardView({
       }
     }
     return map;
-  }, [visibleEventMap, allEvents]);
+  }, [visibleEventMap, visibleByCanonicalId, allEvents]);
 
-  // Count total direct cross-print links across the currently displayed columns
+  // Count total direct cross-print links across the currently displayed columns (by canonical event pair)
   const totalCrossLinksOnBoard = useMemo(() => {
     const seenPairs = new Set<string>();
-    for (const [evId, { event, colIdx }] of visibleEventMap.entries()) {
+    for (const { event, colIdx } of visibleEventMap.values()) {
+      const srcCanonical = getCanonicalEventId(event);
       for (const relId of event.related_events) {
-        const target = visibleEventMap.get(relId);
-        if (target && target.colIdx !== colIdx) {
-          const pairKey = [evId, relId].sort().join('::');
+        const targets = visibleByCanonicalId.get(relId) ?? [];
+        if (targets.some((t) => t.colIdx !== colIdx)) {
+          const pairKey = [srcCanonical, relId].sort().join('::');
           seenPairs.add(pairKey);
         }
       }
     }
     return seenPairs.size;
-  }, [visibleEventMap]);
+  }, [visibleEventMap, visibleByCanonicalId]);
 
   // Active focus event (hover takes live precedence over clicked drawer selection)
   const activeFocusId = hoveredEventId ?? selectedEventId;
@@ -268,20 +292,40 @@ export function PrintBoardView({
     : null;
   const activeFocusEvent = activeFocusEntry?.event ?? null;
 
-  const connectedEventIds = useMemo(() => {
+  const sameFlowSiblingIds = useMemo(() => {
     if (!activeFocusEvent) return new Set<string>();
+    return findSameFlowSiblingIds(
+      activeFocusEvent,
+      Array.from(visibleEventMap.values()).map((v) => v.event)
+    );
+  }, [activeFocusEvent, visibleEventMap]);
+
+  // Representative target IDs for cross-column SVG curves (1 clean curve per connected parent event)
+  const crossColumnCurveTargetIds = useMemo(() => {
+    if (!activeFocusEvent || !activeFocusEntry) return new Set<string>();
     const { explicitRelated, reverseRelated } = findConnectedEvents(
       activeFocusEvent,
       allEvents
     );
     const ids = new Set<string>();
     for (const r of [...explicitRelated, ...reverseRelated]) {
-      if (visibleEventMap.has(r.id)) {
-        ids.add(r.id);
+      const targets = (visibleByCanonicalId.get(r.id) ?? []).filter(
+        (t) => t.colIdx !== activeFocusEntry.colIdx
+      );
+      if (targets.length > 0) {
+        ids.add(targets[0].event.id);
       }
     }
     return ids;
-  }, [activeFocusEvent, allEvents, visibleEventMap]);
+  }, [activeFocusEvent, activeFocusEntry, allEvents, visibleByCanonicalId]);
+
+  const connectedEventIds = useMemo(() => {
+    const ids = new Set<string>(crossColumnCurveTargetIds);
+    for (const sibId of sameFlowSiblingIds) {
+      ids.add(sibId);
+    }
+    return ids;
+  }, [crossColumnCurveTargetIds, sameFlowSiblingIds]);
 
   // Compute live SVG Bezier curves between active card and connected cards in OTHER columns
   const recalculateConnectors = useCallback(() => {
@@ -299,7 +343,7 @@ export function PrintBoardView({
     const srcRect = srcEl.getBoundingClientRect();
 
     const nextCurves: ConnectorCurve[] = [];
-    for (const relId of connectedEventIds) {
+    for (const relId of crossColumnCurveTargetIds) {
       const targetEntry = visibleEventMap.get(relId);
       if (!targetEntry || targetEntry.colIdx === activeFocusEntry.colIdx) {
         continue;
@@ -346,13 +390,19 @@ export function PrintBoardView({
     }
 
     setConnectors(nextCurves);
-  }, [activeFocusEntry, connectedEventIds, visibleEventMap]);
+  }, [
+    activeFocusEntry,
+    crossColumnCurveTargetIds,
+    connectedEventIds,
+    visibleEventMap,
+  ]);
 
   useLayoutEffect(() => {
     recalculateConnectors();
   }, [
     recalculateConnectors,
     boardUnits,
+    timelineGranularity,
     expandedEventIds,
     expandAllFlows,
     cramMode,
@@ -440,6 +490,39 @@ export function PrintBoardView({
               <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
               <span>自由に選ぶ（{boardUnits.length}枚）</span>
             </button>
+
+            <div
+              role="group"
+              aria-label="比較年表の表示粒度"
+              className="inline-flex items-center p-0.5 bg-[#EFEAE0] rounded-lg shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeTimelineGranularity('steps')}
+                aria-pressed={timelineGranularity === 'steps'}
+                data-testid="board-granularity-steps"
+                className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  timelineGranularity === 'steps'
+                    ? 'bg-white text-[#1C1917] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                出来事ごと
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeTimelineGranularity('flows')}
+                aria-pressed={timelineGranularity === 'flows'}
+                data-testid="board-granularity-flows"
+                className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  timelineGranularity === 'flows'
+                    ? 'bg-white text-[#1C1917] shadow-xs'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                流れまとめ
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 text-xs min-w-0 max-w-full lg:max-w-[54%]">
@@ -806,7 +889,10 @@ export function PrintBoardView({
                                   connectedEventIds.size > 0 &&
                                   focusRelation === 'unrelated';
 
-                                const assignedColorId = eventColors[ev.id];
+                                const assignedColorId = resolveEventColorId(
+                                  ev,
+                                  eventColors
+                                );
                                 const colorDef = assignedColorId
                                   ? COLOR_PALETTE.find(
                                       (c) => c.id === assignedColorId
@@ -814,6 +900,9 @@ export function PrintBoardView({
                                   : undefined;
 
                                 const eventKind = resolveEventNotationKind(ev);
+                                const stepMeta = ev.step_meta;
+                                const isSameFlowSibling =
+                                  sameFlowSiblingIds.has(ev.id);
                                 const keyTerms = getEventKeyTerms(ev);
                                 const flowSteps = ev.flow_steps ?? [];
                                 const flowKindChain =
@@ -926,18 +1015,35 @@ export function PrintBoardView({
                                             kind={eventKind}
                                             size="xs"
                                           />
+                                          {stepMeta &&
+                                            stepMeta.stepTotal >= 2 && (
+                                              <>
+                                                <span
+                                                  className="text-[#D6CEBE]"
+                                                  aria-hidden="true"
+                                                >
+                                                  ·
+                                                </span>
+                                                <span className="font-mono tabular-nums text-[10.5px] text-[#78716C] whitespace-nowrap">
+                                                  {stepMeta.stepIndex + 1}/
+                                                  {stepMeta.stepTotal}
+                                                </span>
+                                              </>
+                                            )}
                                         </div>
 
                                         <div className="flex items-center gap-1 shrink-0">
                                           {isConnected && (
-                                            <span className="text-[10.5px] font-semibold text-[#1D4ED8]">
-                                              {focusRelation ===
-                                              'related-before'
-                                                ? '原因・前'
+                                            <span className="text-[10.5px] font-semibold text-[#1D4ED8] whitespace-nowrap">
+                                              {isSameFlowSibling
+                                                ? '同じ流れ'
                                                 : focusRelation ===
-                                                    'related-after'
-                                                  ? '影響・次'
-                                                  : '関連'}
+                                                    'related-before'
+                                                  ? '原因・前'
+                                                  : focusRelation ===
+                                                      'related-after'
+                                                    ? '影響・次'
+                                                    : '関連'}
                                             </span>
                                           )}
                                           {ev.importance === 3 && (
@@ -1046,11 +1152,12 @@ export function PrintBoardView({
                                         </p>
                                       )}
 
-                                      {/* Bottom Quiet Action Row: Flow Toggle + Cross-Print Bridge Hint */}
-                                      {(flowSteps.length >= 2 ||
+                                      {/* Bottom Quiet Action Row: Flow Toggle (grouped mode only) + Cross-Print Bridge Hint */}
+                                      {((!stepMeta && flowSteps.length >= 2) ||
                                         crossLinks.length > 0) && (
                                         <div className="mt-2 pt-1.5 border-t border-[#F0EAE0] flex flex-wrap items-center justify-between gap-1.5">
-                                          {flowSteps.length >= 2 ? (
+                                          {!stepMeta &&
+                                          flowSteps.length >= 2 ? (
                                             <button
                                               type="button"
                                               onClick={(e) => {
@@ -1109,7 +1216,8 @@ export function PrintBoardView({
                                       )}
 
                                       {/* Expanded Step Sequence */}
-                                      {isStepsExpanded &&
+                                      {!stepMeta &&
+                                        isStepsExpanded &&
                                         flowSteps.length >= 2 && (
                                           <ol className="mt-2 pt-1.5 border-t border-[#F0EAE0] space-y-1.5">
                                             {flowSteps.map((step, sIdx) => {

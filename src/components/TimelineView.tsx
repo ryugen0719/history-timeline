@@ -16,6 +16,7 @@ import {
   type ColorLabelsMap,
   type EventColorsMap,
   type HistoricalEvent,
+  type TimelineGranularity,
   type TimelineGroupMode,
 } from '../types/timeline';
 import {
@@ -25,6 +26,11 @@ import {
   resolveStepNotationKind,
 } from '../utils/eventNotation';
 import { findRelatedEventIdsForHighlight } from '../utils/regionGrouping';
+import {
+  findSameFlowSiblingIds,
+  getCanonicalEventId,
+  resolveEventColorId,
+} from '../utils/stepDecomposition';
 import {
   extractEventUnit,
   getEventFocusRelation,
@@ -45,8 +51,11 @@ import { getEventKeyTerms, RedSheetText } from './RedSheetText';
 interface TimelineViewProps {
   events: HistoricalEvent[];
   allEvents: HistoricalEvent[];
+  totalUnfilteredCount?: number;
   selectedEventId: string | null;
   groupMode: TimelineGroupMode;
+  timelineGranularity: TimelineGranularity;
+  onChangeTimelineGranularity: (next: TimelineGranularity) => void;
   activePrintUnit: string | null;
   prevPrintUnit: string | null;
   nextPrintUnit: string | null;
@@ -98,8 +107,11 @@ function getDateSpan(events: HistoricalEvent[]): string {
 export function TimelineView({
   events,
   allEvents,
+  totalUnfilteredCount,
   selectedEventId,
   groupMode,
+  timelineGranularity,
+  onChangeTimelineGranularity,
   activePrintUnit,
   prevPrintUnit,
   nextPrintUnit,
@@ -146,10 +158,30 @@ export function TimelineView({
     [events, allEvents, selectedEventId]
   );
 
-  const relatedEventIds = useMemo(
+  const sameFlowSiblingIds = useMemo(
+    () => findSameFlowSiblingIds(selectedEvent, events),
+    [selectedEvent, events]
+  );
+
+  const relatedParentIds = useMemo(
     () => findRelatedEventIdsForHighlight(selectedEvent, allEvents),
     [selectedEvent, allEvents]
   );
+
+  const highlightedEventIds = useMemo(() => {
+    if (!selectedEvent) return new Set<string>();
+    if (selectedEvent.step_meta && selectedEvent.step_meta.stepTotal >= 2) {
+      return sameFlowSiblingIds;
+    }
+    const ids = new Set<string>();
+    for (const ev of events) {
+      if (ev.id === selectedEvent.id) continue;
+      if (relatedParentIds.has(getCanonicalEventId(ev))) {
+        ids.add(ev.id);
+      }
+    }
+    return ids;
+  }, [selectedEvent, sameFlowSiblingIds, relatedParentIds, events]);
 
   if (events.length === 0) {
     return (
@@ -217,10 +249,52 @@ export function TimelineView({
             events: g.events,
           }));
 
-  const hasAnyColoredInView = events.some((ev) => Boolean(eventColors[ev.id]));
+  const hasAnyColoredInView = events.some((ev) =>
+    Boolean(resolveEventColorId(ev, eventColors))
+  );
   const visibleRelatedCount = events.filter((ev) =>
-    relatedEventIds.has(ev.id)
+    highlightedEventIds.has(ev.id)
   ).length;
+  const isShowingAllUnfiltered =
+    totalUnfilteredCount !== undefined
+      ? events.length === totalUnfilteredCount
+      : events.length === allEvents.length;
+
+  const granularitySwitcher = (
+    <div
+      role="group"
+      aria-label="年表の表示粒度"
+      data-testid="granularity-switcher"
+      className="inline-flex items-center p-0.5 bg-[#EFEAE0] rounded-lg shrink-0"
+    >
+      <button
+        type="button"
+        onClick={() => onChangeTimelineGranularity('steps')}
+        aria-pressed={timelineGranularity === 'steps'}
+        data-testid="granularity-steps"
+        className={`min-h-[32px] sm:min-h-[28px] px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+          timelineGranularity === 'steps'
+            ? 'bg-white text-[#1C1917] shadow-xs'
+            : 'text-[#57534E] hover:text-[#1C1917]'
+        }`}
+      >
+        出来事ごと
+      </button>
+      <button
+        type="button"
+        onClick={() => onChangeTimelineGranularity('flows')}
+        aria-pressed={timelineGranularity === 'flows'}
+        data-testid="granularity-flows"
+        className={`min-h-[32px] sm:min-h-[28px] px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+          timelineGranularity === 'flows'
+            ? 'bg-white text-[#1C1917] shadow-xs'
+            : 'text-[#57534E] hover:text-[#1C1917]'
+        }`}
+      >
+        流れまとめ
+      </button>
+    </div>
+  );
 
   return (
     <div className="space-y-5 sm:space-y-6" data-testid="timeline-list">
@@ -230,17 +304,20 @@ export function TimelineView({
           data-testid="full-timeline-header"
           className="pb-3.5 border-b border-[#D6CEBE] space-y-2.5"
         >
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <h1 className="text-lg sm:text-xl font-serif font-bold text-[#1C1917] leading-snug">
-              {events.length === allEvents.length
-                ? '全15プリント 通史年表'
-                : '絞り込み結果の通史年表'}
-            </h1>
-            <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums text-[#78716C]">
-              <span>{getDateSpan(events)}</span>
-              <span aria-hidden="true">·</span>
-              <span>{events.length}件</span>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-w-0">
+              <h1 className="text-lg sm:text-xl font-serif font-bold text-[#1C1917] leading-snug">
+                {isShowingAllUnfiltered
+                  ? '全15プリント 通史年表'
+                  : '絞り込み結果の通史年表'}
+              </h1>
+              <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums text-[#78716C]">
+                <span>{getDateSpan(events)}</span>
+                <span aria-hidden="true">·</span>
+                <span>{events.length}件</span>
+              </div>
             </div>
+            {granularitySwitcher}
           </div>
 
           {groupMode === 'era' && sections.length >= 3 && (
@@ -301,7 +378,9 @@ export function TimelineView({
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
-                {events.length}つの流れ
+                {timelineGranularity === 'steps'
+                  ? `${events.length}件の出来事`
+                  : `${events.length}つの流れ`}
               </span>
             </div>
             <h1 className="text-xl sm:text-2xl font-serif font-bold text-[#1C1917] leading-snug">
@@ -310,6 +389,7 @@ export function TimelineView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {granularitySwitcher}
             {onTogglePrintReviewed && (
               <button
                 type="button"
@@ -423,10 +503,21 @@ export function TimelineView({
           <span className="truncate min-w-0">
             <strong className="font-semibold text-[#1C1917]">選択中:</strong>{' '}
             {selectedEvent.title}
-            {visibleRelatedCount > 0 && (
+            {selectedEvent.step_meta && selectedEvent.step_meta.stepTotal >= 2 ? (
               <span className="ml-1.5 text-[#1D4ED8] font-medium">
-                （関連 {visibleRelatedCount}件を強調）
+                （ステップ {selectedEvent.step_meta.stepIndex + 1}/
+                {selectedEvent.step_meta.stepTotal}
+                {visibleRelatedCount > 0
+                  ? ` · 同じ流れ ${visibleRelatedCount}件を強調`
+                  : ''}
+                ）
               </span>
+            ) : (
+              visibleRelatedCount > 0 && (
+                <span className="ml-1.5 text-[#1D4ED8] font-medium">
+                  （関連 {visibleRelatedCount}件を強調）
+                </span>
+              )
             )}
           </span>
           {onClearSelection && (
@@ -510,9 +601,10 @@ export function TimelineView({
                 const focusRelation = getEventFocusRelation(
                   ev,
                   selectedEvent,
-                  relatedEventIds
+                  highlightedEventIds
                 );
                 const isSelected = focusRelation === 'selected';
+                const isSameFlowSibling = sameFlowSiblingIds.has(ev.id);
                 const isRelated =
                   focusRelation === 'related-before' ||
                   focusRelation === 'related-after' ||
@@ -520,12 +612,13 @@ export function TimelineView({
                 const isUnrelated =
                   visibleRelatedCount > 0 && focusRelation === 'unrelated';
                 const isLast = index === section.events.length - 1;
-                const assignedColorId = eventColors[ev.id];
+                const assignedColorId = resolveEventColorId(ev, eventColors);
                 const colorDef = assignedColorId
                   ? COLOR_PALETTE.find((c) => c.id === assignedColorId)
                   : undefined;
 
                 const eventKind = resolveEventNotationKind(ev);
+                const stepMeta = ev.step_meta;
                 const unitLabel = extractEventUnit(ev);
                 const unitMeta = unitLabel ? parseUnitMeta(unitLabel) : null;
                 const keyTerms = getEventKeyTerms(ev);
@@ -668,9 +761,41 @@ export function TimelineView({
                               </button>
                             </>
                           )}
+                          {stepMeta && stepMeta.stepTotal >= 2 && (
+                            <>
+                              <span
+                                className="text-[#D6CEBE]"
+                                aria-hidden="true"
+                              >
+                                ·
+                              </span>
+                              <span
+                                data-testid={`step-kicker-${ev.id}`}
+                                title={`${stepMeta.parentTitle}（全${stepMeta.stepTotal}ステップの${stepMeta.stepIndex + 1}番目）`}
+                                className="text-[11px] text-[#78716C] truncate min-w-0"
+                              >
+                                <span className="font-mono tabular-nums font-medium text-[#57534E]">
+                                  ステップ {stepMeta.stepIndex + 1}/
+                                  {stepMeta.stepTotal}
+                                </span>
+                                <span className="hidden sm:inline">
+                                  （{stepMeta.parentTitle}）
+                                </span>
+                              </span>
+                            </>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {isSameFlowSibling && stepMeta && (
+                            <span
+                              data-testid="same-flow-sibling-cue"
+                              className="text-[11px] font-semibold text-[#1D4ED8] whitespace-nowrap"
+                            >
+                              同じ流れ {stepMeta.stepIndex + 1}/
+                              {stepMeta.stepTotal}
+                            </span>
+                          )}
                           {isSelected && onClearSelection && (
                             <button
                               type="button"
@@ -781,8 +906,8 @@ export function TimelineView({
                           </p>
                         )}
 
-                      {/* Layer 4: Progressive Disclosure Flow Toggle (Collapsed by default so screen stays calm!) */}
-                      {flowSteps.length >= 2 && (
+                      {/* Layer 4: Progressive Disclosure Flow Toggle (only in grouped flow mode; decomposed step cards show their full step position in the detail panel) */}
+                      {!stepMeta && flowSteps.length >= 2 && (
                         <div className="mt-2.5 pt-2 border-t border-[#F0EAE0]">
                           <button
                             type="button"

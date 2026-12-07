@@ -63,6 +63,13 @@ export interface EventFlowStep {
   conference?: ConferenceSummary;
 }
 
+export interface EventStepMeta {
+  parentEventId: string;
+  parentTitle: string;
+  stepIndex: number;
+  stepTotal: number;
+}
+
 export interface HistoricalEvent {
   id: string;
   date: string;
@@ -87,6 +94,7 @@ export interface HistoricalEvent {
   flow_steps?: EventFlowStep[];
   key_terms?: string[];
   sort_key?: number;
+  step_meta?: EventStepMeta;
 }
 
 export interface HistoricalDatabase {
@@ -102,6 +110,7 @@ export type ViewMode =
 export type SortOrder = 'asc' | 'desc';
 export type TimelineGroupMode = 'unit' | 'era' | 'color';
 export type TimelineScope = 'all' | 'print' | 'compare';
+export type TimelineGranularity = 'steps' | 'flows';
 
 export type AssignedColorId =
   | 'vermilion'

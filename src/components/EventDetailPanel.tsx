@@ -14,7 +14,6 @@ import { useState } from 'react';
 import {
   CATEGORY_LABELS,
   COLOR_PALETTE,
-  type ColorId,
   type ColorLabelsMap,
   type EventColorsMap,
   type EventImageItem,
@@ -26,6 +25,10 @@ import {
   resolveEventNotationKind,
   resolveStepNotationKind,
 } from '../utils/eventNotation';
+import {
+  getCanonicalEventId,
+  resolveEventColorId,
+} from '../utils/stepDecomposition';
 import { extractEventUnit, findConnectedEvents } from '../utils/timelineParser';
 import {
   AllianceBlock,
@@ -56,6 +59,7 @@ interface EventDetailPanelProps {
   nextEventTitle?: string | null;
   onSelectPrevEvent?: () => void;
   onSelectNextEvent?: () => void;
+  onSelectStep?: (parentEventId: string, stepIndex: number) => void;
   onEditPersonPhoto: (personName: string) => void;
   onOpenAddImage?: (eventId: string) => void;
   onEditImage?: (eventId: string, image: EventImageItem) => void;
@@ -81,6 +85,7 @@ export function EventDetailPanel({
   nextEventTitle,
   onSelectPrevEvent,
   onSelectNextEvent,
+  onSelectStep,
   onEditPersonPhoto,
   onOpenAddImage,
   onEditImage,
@@ -115,18 +120,26 @@ export function EventDetailPanel({
     allEvents
   );
   const allRelated = [...explicitRelated, ...reverseRelated];
-  const currentColor: ColorId =
-    (eventColors[event.id] as ColorId | undefined) ?? 'none';
-  const activeColorDef =
-    currentColor !== 'none'
-      ? COLOR_PALETTE.find((c) => c.id === currentColor)
-      : undefined;
+  const stepMeta = event.step_meta;
+  const canonicalEventId = getCanonicalEventId(event);
+  const currentColor = resolveEventColorId(event, eventColors);
+  const activeColorDef = currentColor
+    ? COLOR_PALETTE.find((c) => c.id === currentColor)
+    : undefined;
 
   const eventKind = resolveEventNotationKind(event);
   const unitLabel = extractEventUnit(event);
   const keyTerms = getEventKeyTerms(event);
   const flowSteps = event.flow_steps ?? [];
   const flowKindChain = buildFlowKindChain(flowSteps);
+  const prevStep =
+    stepMeta && stepMeta.stepIndex > 0
+      ? flowSteps[stepMeta.stepIndex - 1] ?? null
+      : null;
+  const nextStep =
+    stepMeta && stepMeta.stepIndex < stepMeta.stepTotal - 1
+      ? flowSteps[stepMeta.stepIndex + 1] ?? null
+      : null;
 
   const metaParts: string[] = [event.date];
   if (unitLabel) {
@@ -208,7 +221,7 @@ export function EventDetailPanel({
                 onToggleTerm={onToggleRevealTerm}
               />
             </h2>
-            <FlowKindRibbon kinds={flowKindChain} />
+            {!stepMeta && <FlowKindRibbon kinds={flowKindChain} />}
           </div>
 
           {(onClose || onCloseMobile) && (
@@ -230,6 +243,134 @@ export function EventDetailPanel({
 
       {/* Study Reading Body */}
       <div className="p-4 sm:p-5 space-y-5">
+        {/* Step Position Header & Interactive Flow Rail (shows exact step N/M within parent flow) */}
+        {stepMeta && stepMeta.stepTotal >= 2 && (
+          <section
+            aria-label="ステップ内の現在地"
+            data-testid="step-position-header"
+            className="bg-[#FBF9F5] border border-[#E6E0D6] rounded-lg p-3.5 space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-medium text-[#78716C]">
+                  この出来事の位置づけ
+                </div>
+                <div className="text-xs sm:text-[13px] font-serif font-semibold text-[#1C1917] leading-snug mt-0.5">
+                  {stepMeta.parentTitle}
+                </div>
+              </div>
+              <span
+                data-testid="step-position-counter"
+                className="font-mono tabular-nums text-xs font-bold text-[#9A3412] whitespace-nowrap shrink-0 pt-0.5"
+              >
+                ステップ {stepMeta.stepIndex + 1} / {stepMeta.stepTotal}
+              </span>
+            </div>
+
+            {/* Interactive Horizontal Progress Rail */}
+            <ol
+              aria-label="ステップ現在地"
+              data-testid="step-progress-rail"
+              className="flex items-center w-full"
+            >
+              {flowSteps.map((step, idx) => {
+                const isCurrent = idx === stepMeta.stepIndex;
+                const isBefore = idx < stepMeta.stepIndex;
+                const isLast = idx === flowSteps.length - 1;
+                return (
+                  <li
+                    key={`${stepMeta.parentEventId}-rail-${idx}`}
+                    className={`flex items-center ${isLast ? 'shrink-0' : 'flex-1 min-w-0'}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        !isCurrent &&
+                        onSelectStep?.(stepMeta.parentEventId, idx)
+                      }
+                      aria-current={isCurrent ? 'step' : undefined}
+                      aria-label={`ステップ ${idx + 1}: ${step.date} ${step.title}`}
+                      title={`ステップ ${idx + 1}: ${step.date} ${step.title}`}
+                      data-testid={`step-rail-node-${idx}`}
+                      className={`w-7 h-7 sm:w-6 sm:h-6 rounded-full font-mono tabular-nums text-[11px] flex items-center justify-center shrink-0 transition-all border ${
+                        isCurrent
+                          ? 'bg-[#9A3412] border-[#9A3412] text-[#FBF9F5] font-bold ring-4 ring-[#9A3412]/15 cursor-default'
+                          : isBefore
+                            ? 'bg-[#F4F0E8] border-[#9A3412]/45 text-[#9A3412] font-semibold hover:bg-[#9A3412] hover:text-[#FBF9F5] cursor-pointer'
+                            : 'bg-white border-[#D6CEBE] text-[#57534E] font-medium hover:border-[#9A3412] hover:text-[#9A3412] cursor-pointer'
+                      }`}
+                    >
+                      {idx + 1}
+                    </button>
+                    {!isLast && (
+                      <span
+                        aria-hidden="true"
+                        className={`h-[2px] flex-1 mx-1 rounded-full ${
+                          idx < stepMeta.stepIndex
+                            ? 'bg-[#9A3412]/50'
+                            : 'bg-[#E6E0D6]'
+                        }`}
+                      />
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+
+            {/* Same-Flow Prev / Next Step Controls */}
+            {onSelectStep && (
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#EFEAE0]">
+                <button
+                  type="button"
+                  disabled={!prevStep}
+                  onClick={() =>
+                    prevStep &&
+                    onSelectStep(stepMeta.parentEventId, stepMeta.stepIndex - 1)
+                  }
+                  data-testid="step-prev-btn"
+                  className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg sm:rounded-md border border-[#E6E0D6] bg-white hover:border-[#9A3412] disabled:opacity-40 disabled:pointer-events-none text-left flex items-center gap-1.5 transition-colors"
+                >
+                  <ArrowLeft
+                    className="w-3.5 h-3.5 text-[#9A3412] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-[#78716C]">
+                      前のステップ
+                    </div>
+                    <div className="text-xs font-medium text-[#1C1917] truncate">
+                      {prevStep ? prevStep.title : '最初のステップ'}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  disabled={!nextStep}
+                  onClick={() =>
+                    nextStep &&
+                    onSelectStep(stepMeta.parentEventId, stepMeta.stepIndex + 1)
+                  }
+                  data-testid="step-next-btn"
+                  className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg sm:rounded-md border border-[#E6E0D6] bg-white hover:border-[#9A3412] disabled:opacity-40 disabled:pointer-events-none text-right flex items-center justify-end gap-1.5 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-[#78716C]">
+                      次のステップ
+                    </div>
+                    <div className="text-xs font-medium text-[#1C1917] truncate">
+                      {nextStep ? nextStep.title : '最後のステップ'}
+                    </div>
+                  </div>
+                  <ArrowRight
+                    className="w-3.5 h-3.5 text-[#9A3412] shrink-0"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Structured Notation Card (War / Alliance / Treaty / Conference) */}
         {event.war && (
           <WarMatchupBlock
@@ -308,45 +449,98 @@ export function EventDetailPanel({
         {/* 1.2 Chronological Flow Steps */}
         {flowSteps.length > 0 && (
           <div className="pt-4 border-t border-[#E6E0D6]">
-            <h3 className="text-xs font-semibold text-[#78716C] mb-3">
-              出来事の流れ（{flowSteps.length}ステップ）
-            </h3>
-            <ol className="relative space-y-3.5">
+            <div className="flex items-baseline justify-between gap-2 mb-3">
+              <h3 className="text-xs font-semibold text-[#78716C]">
+                {stepMeta
+                  ? `全体の流れ（全${flowSteps.length}ステップ）`
+                  : `出来事の流れ（${flowSteps.length}ステップ）`}
+              </h3>
+              {onSelectStep && flowSteps.length >= 2 && (
+                <span className="text-[11px] text-[#78716C]">
+                  クリックで各ステップへ移動
+                </span>
+              )}
+            </div>
+            <ol className="relative space-y-2.5">
               {flowSteps.map((step, idx) => {
                 const isLastStep = idx === flowSteps.length - 1;
                 const stepKind = resolveStepNotationKind(step);
+                const isActiveStep = Boolean(
+                  stepMeta && idx === stepMeta.stepIndex
+                );
+                const canJumpToStep = Boolean(
+                  onSelectStep &&
+                    !isActiveStep &&
+                    (stepMeta || flowSteps.length >= 2)
+                );
                 return (
                   <li
                     key={`${event.id}-detail-step-${idx}`}
-                    className="relative flex items-start gap-3"
+                    data-testid={
+                      isActiveStep
+                        ? 'active-flow-step'
+                        : `flow-step-item-${idx}`
+                    }
+                    aria-current={isActiveStep ? 'step' : undefined}
+                    onClick={() => {
+                      if (canJumpToStep && onSelectStep) {
+                        onSelectStep(canonicalEventId, idx);
+                      }
+                    }}
+                    className={`relative flex items-start gap-3 rounded-lg transition-colors ${
+                      isActiveStep
+                        ? 'bg-[#FFF7ED] border border-[#FDBA74]/85 px-2.5 py-2.5 -mx-1.5'
+                        : canJumpToStep
+                          ? 'px-1.5 py-1.5 -mx-1.5 hover:bg-[#FBF9F5] cursor-pointer'
+                          : 'py-0.5'
+                    }`}
                   >
                     <div
                       className="relative flex flex-col items-center shrink-0 w-5 pt-0.5"
                       aria-hidden="true"
                     >
-                      {!isLastStep && (
-                        <div className="absolute top-5 bottom-[-1.1rem] w-px bg-[#D6CEBE]" />
+                      {!isLastStep && !isActiveStep && (
+                        <div className="absolute top-6 bottom-[-0.95rem] w-px bg-[#D6CEBE]" />
                       )}
-                      <span className="relative z-10 w-5 h-5 rounded-full bg-[#F4F0E8] border border-[#D6CEBE] text-[10px] font-mono tabular-nums font-semibold text-[#9A3412] flex items-center justify-center">
+                      <span
+                        className={`relative z-10 w-5 h-5 rounded-full text-[10px] font-mono tabular-nums font-semibold flex items-center justify-center ${
+                          isActiveStep
+                            ? 'bg-[#9A3412] text-[#FBF9F5] border border-[#9A3412]'
+                            : 'bg-[#F4F0E8] border border-[#D6CEBE] text-[#9A3412]'
+                        }`}
+                      >
                         {idx + 1}
                       </span>
                     </div>
                     <div className="min-w-0 flex-1 pb-0.5">
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <NotationStamp kind={stepKind} size="xs" />
-                        <span className="text-xs font-mono tabular-nums font-medium text-[#9A3412]">
-                          {step.date}
-                        </span>
-                        <span className="text-sm font-semibold text-[#1C1917]">
-                          <RedSheetText
-                            text={step.title}
-                            keyTerms={keyTerms}
-                            enabled={redSheetMode}
-                            scopeKey={`detail-${event.id}-step-title-${idx}`}
-                            revealedKeys={revealedTermKeys}
-                            onToggleTerm={onToggleRevealTerm}
-                          />
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+                          <NotationStamp kind={stepKind} size="xs" />
+                          <span className="text-xs font-mono tabular-nums font-medium text-[#9A3412]">
+                            {step.date}
+                          </span>
+                          <span
+                            className={`text-sm font-semibold ${
+                              isActiveStep
+                                ? 'text-[#9A3412]'
+                                : 'text-[#1C1917]'
+                            }`}
+                          >
+                            <RedSheetText
+                              text={step.title}
+                              keyTerms={keyTerms}
+                              enabled={redSheetMode}
+                              scopeKey={`detail-${event.id}-step-title-${idx}`}
+                              revealedKeys={revealedTermKeys}
+                              onToggleTerm={onToggleRevealTerm}
+                            />
+                          </span>
+                        </div>
+                        {isActiveStep && (
+                          <span className="text-[11px] font-semibold text-[#9A3412] whitespace-nowrap shrink-0">
+                            現在ここ
+                          </span>
+                        )}
                       </div>
 
                       {step.war && (
@@ -427,7 +621,7 @@ export function EventDetailPanel({
               {onOpenAddImage && (
                 <button
                   type="button"
-                  onClick={() => onOpenAddImage(event.id)}
+                  onClick={() => onOpenAddImage(canonicalEventId)}
                   className="inline-flex items-center gap-1 min-h-[34px] sm:min-h-0 px-2.5 py-1 text-xs font-medium text-[#1C1917] bg-[#F4F0E8] hover:bg-[#E6E0D6] rounded-md transition-colors"
                 >
                   <ImagePlus
@@ -486,7 +680,7 @@ export function EventDetailPanel({
                         {onEditImage && (
                           <button
                             type="button"
-                            onClick={() => onEditImage(event.id, img)}
+                            onClick={() => onEditImage(canonicalEventId, img)}
                             aria-label="画像を編集"
                             title="画像を編集"
                             className="p-1 text-[#78716C] hover:text-[#1C1917] hover:bg-[#F4F0E8] rounded transition-colors"
@@ -497,7 +691,9 @@ export function EventDetailPanel({
                         {onRemoveImage && (
                           <button
                             type="button"
-                            onClick={() => onRemoveImage(event.id, img.id)}
+                            onClick={() =>
+                              onRemoveImage(canonicalEventId, img.id)
+                            }
                             aria-label="画像を削除"
                             title="画像を削除"
                             className="p-1 text-[#78716C] hover:text-[#991B1B] hover:bg-[#FEF2F2] rounded transition-colors"
@@ -668,7 +864,9 @@ export function EventDetailPanel({
                 aria-hidden="true"
               />
               <div className="min-w-0">
-                <div className="text-[10px] text-[#78716C]">前の出来事</div>
+                <div className="text-[10px] text-[#78716C]">
+                  {stepMeta ? '年表の前の出来事' : '前の出来事'}
+                </div>
                 <div className="text-xs font-medium text-[#1C1917] truncate">
                   {prevEventTitle || 'なし'}
                 </div>
@@ -682,7 +880,9 @@ export function EventDetailPanel({
               className="min-h-[44px] px-3 py-2 rounded-xl sm:rounded-md border border-[#D6CEBE] bg-[#FBF9F5] hover:border-[#1C1917] disabled:opacity-35 disabled:pointer-events-none text-right flex items-center justify-end gap-1.5 transition-colors"
             >
               <div className="min-w-0">
-                <div className="text-[10px] text-[#78716C]">次の出来事</div>
+                <div className="text-[10px] text-[#78716C]">
+                  {stepMeta ? '年表の次の出来事' : '次の出来事'}
+                </div>
                 <div className="text-xs font-medium text-[#1C1917] truncate">
                   {nextEventTitle || 'なし'}
                 </div>
@@ -702,7 +902,7 @@ export function EventDetailPanel({
             {eventImages.length === 0 && onOpenAddImage && (
               <button
                 type="button"
-                onClick={() => onOpenAddImage(event.id)}
+                onClick={() => onOpenAddImage(canonicalEventId)}
                 className="inline-flex items-center gap-1 text-[#57534E] hover:text-[#1C1917] transition-colors"
               >
                 <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
